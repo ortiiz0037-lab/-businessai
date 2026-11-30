@@ -136,15 +136,27 @@ Errores corregidos gracias a esta prueba:
    productos y servicios, no aplicada), 0040 (asistente S4, no aplicada; necesita
    0038), 0041 (Document Studio avanzado, no aplicada; necesita 0040) y 0042
    (banca, pagos y recibos, no aplicada; necesita 0035 y 0030; añade el bucket
-   privado `Banking-evidence`) y 0043 (inventario, no aplicada; necesita 0039; añade
-   tres permisos, matriz 143) y 0044 (punto de venta, no aplicada; necesita 0043;
+   privado `Banking-evidence`) y 0043 (inventario; necesita 0039; añade
+   tres permisos, matriz 143) y 0044 (punto de venta; necesita 0043;
    añade cuatro permisos, matriz 153; no requiere ningún bucket ni variable para
    aplicarse): cada uno necesita autorización. Ninguna variable `POS_*` /
    `SQUARE_*` está configurada en Vercel.
+   **Actualización:** 0043 (Staging #46, run 44194898447), 0044 (Staging #47, run
+   44196895351) y 0045 (Staging #48, run 44214925217) ya están **aplicadas en Staging**
+   con autorización escrita del propietario; ver el registro de ejecución en §8.
+   Production: ninguna ejecución registrada del workflow de migración de Production
+   las aplicó (todas quedaron omitidas); el estado de la base de datos de Production
+   no se ha inspeccionado directamente.
 
-## 8. Plan ordenado de migraciones 0037–0045 (S9) — NADA aplicado
+## 8. Plan ordenado de migraciones 0037–0045 (S9)
 
-Estado verificado en la rama: Staging tiene 0001–0036 (0036 aplicada el 2026-11-15, run #38);
+> **Actualización:** según el registro de ejecución de esta sección, **0043, 0044 y 0045 están
+> aplicadas en Staging** (runs 44194898447, 44196895351 y 44214925217, con su respaldo cifrado
+> verificado después de cada una). Production: ninguna ejecución registrada del workflow de
+> migración de Production las aplicó (todas quedaron omitidas); el estado de la base de datos de
+> Production no se ha inspeccionado directamente.
+
+**Estado histórico, anterior a la prueba controlada del 2026-11-17 (no es el estado actual; ver el registro de ejecución más abajo):** en ese momento, estado verificado en la rama: Staging tiene 0001–0036 (0036 aplicada el 2026-11-15, run #38);
 **0037–0045 son borradores retenidos** (`STAGING-GATE`), sin aplicar en Staging ni en Production.
 Production no tiene ninguna migración posterior a la base inspeccionada (ver `supabase/RUNBOOK.md`).
 

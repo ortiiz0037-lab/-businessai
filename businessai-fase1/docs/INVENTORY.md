@@ -4,9 +4,10 @@
 > una sola vez → aprobada y pagada desde el banco (asientos `bill` y `bill_payment`), y el cheque conciliado: probado en
 > `126_platform_flows.test.sql` §C–D. Alcance por sucursal verificado de nuevo (existencias, órdenes, cajas).
 
-**Estado:** implementado y probado **en local** (base de datos de prueba, navegador con la pila
-local). La migración `0043_inventory.sql` es un **borrador** (`STAGING-GATE: approval required`):
-no está aplicada en Staging ni en Production.
+**Estado:** implementado y probado en local (base de datos de prueba, navegador con la pila
+local). La migración `0043_inventory.sql` está **aplicada en Staging** (Staging #46, run 44194898447,
+2026-11-17 22:59 UTC, autorización escrita del propietario; respaldo cifrado verificado, run
+44195500594; ver `docs/STAGING_STATUS.md` §8). Production: ninguna ejecución registrada del workflow de migración de Production la aplicó (todas quedaron omitidas); el estado de la base de datos de Production no se ha inspeccionado directamente.
 
 ## 1. Arquitectura: una sola fuente de verdad
 
@@ -116,7 +117,7 @@ diferencias; cierre de periodos coherente con la valoración elegida.
 
 ## 7. Hoja de ruta
 
-1. Aprobación de 0043 en Staging.
+1. ~~Aprobación de 0043 en Staging~~: aplicada en Staging el 2026-11-17 (run 44194898447). Production: pendiente de autorización aparte.
 2. Inventario perpetuo contable (decisión del propietario, punto 4).
 3. Documento de orden de compra en Document Studio (bloque de líneas desde la orden).
 4. ~~Punto de venta (S8)~~: hecho en 0044 (`docs/POS.md`).
