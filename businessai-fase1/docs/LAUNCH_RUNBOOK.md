@@ -136,15 +136,53 @@ Solo escribe `smtp_*` y el cuerpo de las dos plantillas, y lo verifica leyendo l
    - `businessai_premium_monthly`
 
    Los importes los decide el propietario. Configurar también el **Customer Portal** como en test: cambiar tarjeta,
-   cambiar de plan, historial de facturas y cancelar al final del periodo. `scripts/stripe-setup-test.mjs` rechaza
-   claves LIVE a propósito; en LIVE se hace en el Dashboard o con una variante autorizada.
-3. **Developers → Webhooks → Add endpoint** (modo LIVE): `https://mybusinessai.site/api/stripe/webhook`, con estos eventos:
+   cambiar de plan, historial de facturas y cancelar al final del periodo. Todo esto (productos, precios, portal y
+   webhook) lo prepara `scripts/production/stripe-live.mjs`:
+   ```bash
+   STRIPE_SECRET_KEY=sk_live_… node scripts/production/stripe-live.mjs            # plan: solo lectura
+   STRIPE_SECRET_KEY=sk_live_… CONFIRM_STRIPE_LIVE=businessai-production \
+     node scripts/production/stripe-live.mjs --apply                              # 🔒 crea o completa solo lo que falta
+   ```
+   - **Cuenta:** muestra `charges_enabled`. Si la cuenta aún no puede cobrar, `--apply` se detiene sin escribir nada.
+   - **Productos:** reutiliza el producto activo con `metadata.businessai_plan=<plan>` y solo lo crea si no existe.
+     Si hay más de uno, se detiene para que se resuelva en el Dashboard.
+   - **Precios:** reutiliza el precio con el *lookup key*. Nunca modifica un precio existente, porque en Stripe son
+     inmutables. Antes de reutilizarlo comprueba tres cosas:
+     - que pertenece al producto de su plan;
+     - que es en USD;
+     - que es recurrente mensual.
+
+     Si algo no cuadra, se detiene **antes** de tocar el Customer Portal y el webhook. Un importe distinto del
+     catálogo solo genera un aviso. Por defecto usa los del catálogo (19.99 / 39.99 / 59.99 USD); se pueden cambiar con `--basic`,
+     `--pro` y `--premium`, en céntimos.
+   - **Webhook:** si el endpoint de Production ya existe, le **añade** los eventos que falten, conservando el mismo
+     endpoint y el mismo *signing secret*. Nunca crea un segundo endpoint. Si hay varios, se detiene.
+   - Crear estos objetos no cobra a nadie. El script nunca imprime el *signing secret*.
+
+   **Permisos de la clave.**
+   - Una clave secreta `sk_live_…` tiene todos los permisos.
+   - Una clave restringida `rk_live_…` solo funciona si tiene **todos** estos. Si le falta alguno, el script se
+     detiene e indica qué recurso fue rechazado.
+
+   | Recurso | Plan (solo lectura) | `--apply` |
+   |---|---|---|
+   | Account (para `charges_enabled`) | Read | Read |
+   | Products | Read | Write |
+   | Prices | Read | Write |
+   | Customer portal | Read | Write |
+   | Webhook endpoints | Read | Write |
+
+   - Usar esta clave solo para preparar Stripe y revocarla después.
+   - La clave que usa la app en Vercel (`STRIPE_SECRET_KEY`) es otra.
+3. **Alternativa manual del webhook** (solo si no se usa el script del paso 2): **Developers → Webhooks → Add
+   endpoint** en modo LIVE, con `https://mybusinessai.site/api/stripe/webhook` y estos eventos:
    - `checkout.session.completed`
    - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
    - `customer.subscription.paused`, `customer.subscription.resumed`, `customer.subscription.trial_will_end`
    - `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`
 
-   El *Signing secret* va a `STRIPE_WEBHOOK_SECRET` (Vercel Production).
+   Con el script o a mano, el *Signing secret* del endpoint se copia desde el Dashboard a `STRIPE_WEBHOOK_SECRET`
+   en Vercel Production. No crear un segundo endpoint para la misma URL.
 4. **Settings → Billing → Manage failed payments:** igual que en test (`docs/BILLING.md` §2).
 5. **URLs de retorno.** No se configuran en Stripe: la app las construye con `NEXT_PUBLIC_APP_URL` en cada sesión.
 
