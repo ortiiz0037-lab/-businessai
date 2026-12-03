@@ -99,7 +99,7 @@ for k in "${!BASE_COLS[@]}"; do COLS[$k]="${BASE_COLS[$k]}"; done
 check "$(checksums)" "$base_sums" "existing data identical to before phase 1 (row counts + content checksums, 8 tables)"
 
 echo "== The backups themselves"
-check "$(ls "$OUT_DIR" | grep -vcE '\.tar\.enc$|\.state\.tsv$')" 0 "only encrypted bundles (and the no-data state files) are kept: no plaintext dump"
+check "$(ls "$OUT_DIR" | grep -vcE '\.tar\.enc$')" 0 "only encrypted bundles are kept: no plaintext file of any kind"
 first=$(ls "$OUT_DIR"/production-before-0005_security_baseline-*.tar.enc | head -1)
 mkdir -p "$WORK/open"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:BACKUP_PASSPHRASE -in "$first" | tar -C "$WORK/open" -xf - 2>/dev/null
