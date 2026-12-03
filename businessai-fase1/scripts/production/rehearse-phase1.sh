@@ -79,6 +79,18 @@ check "$(next_now)" 0005_security_baseline "state unchanged after the failed bac
 check "$(enc_count)" 0 "a backup that failed its restore test is not kept"
 psqlq -d "$DB" -c "drop table public.rehearsal_unrestorable" -c "drop extension citext" >/dev/null
 
+echo "== local-plan.sh: the owner's read-only check (inspect + plan) can never apply"
+lp() { env -u BACKUP_PASSPHRASE "$@" bash "$HERE/local-plan.sh" > "$WORK/lp.out" 2>&1 </dev/null; echo $?; }
+check "$(lp MODE=apply)" 1 "local-plan.sh refuses to start with MODE set"
+check "$(lp CONFIRM_PRODUCTION=$p)" 1 "…with CONFIRM_PRODUCTION set"
+check "$(lp BACKUP_PASSPHRASE=rehearsal-passphrase-0123456789)" 1 "…with BACKUP_PASSPHRASE set"
+check "$(lp TARGET=0010_billing)" 1 "…with a phase-2 target"
+check "$(lp PRODUCTION_DB_URL=postgresql://postgres:x@db.otherproject.supabase.co:5432/postgres)" 1 "…with a URL that is not the pinned Production project"
+check "$(lp)" 0 "inspect + plan of 0005 pass on the stand-in"
+grep -q '^OK: Production inspected' "$WORK/lp.out" || sed -n '1,60p' "$WORK/lp.out"
+check "$(grep -c '^OK: Production inspected and 0005_security_baseline planned' "$WORK/lp.out")" 1 "…and it says so"
+check "$(enc_count)/$(next_now)" "0/0005_security_baseline" "local-plan.sh took no backup and applied nothing"
+
 echo "== Phase 1: plan, backup before, apply, verify, backup after — one migration at a time"
 step=0
 for m in $PHASE1; do
