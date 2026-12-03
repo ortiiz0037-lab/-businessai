@@ -9,7 +9,10 @@
 # runs run-local.sh with MODE=plan only. Nothing is written to Production; nothing is stored on disk.
 #
 # From businessai-fase1/, in the PostgreSQL 17 container (any OS):
-#   docker run --rm -it -v "$PWD":/w -w /w postgres:17 bash scripts/production/local-plan.sh
+#   docker run --rm -it -v "$PWD":/w -w /w postgres:17 bash
+#   apt-get update -qq && apt-get install -y -qq python3 >/dev/null     # inside the container (inspect.sh needs it)
+#   bash scripts/production/local-plan.sh
+# On Linux / macOS directly: bash 4+, psql 15+ and python3.
 # The URL is asked for without echo (or taken from PRODUCTION_DB_URL if already exported). It is never printed.
 # Env: [PRODUCTION_DB_URL], [TARGET=0005_security_baseline], [PG_BIN].
 # =====================================================================
@@ -32,6 +35,9 @@ export PRODUCTION_DB_URL
 strict_production_url "$PRODUCTION_DB_URL" || exit 1
 PG_BIN=${PG_BIN:-$(dirname "$(command -v psql 2>/dev/null || echo /nonexistent/psql)")}
 export PG_BIN
+for t in "$PG_BIN/psql" python3; do
+  command -v "$t" >/dev/null || { echo "ERROR: $t is required (inside the container: apt-get install -y python3). Nothing was done."; exit 1; }
+done
 
 echo "######## 1/2 inspect (read-only)"
 bash "$here/inspect.sh"; r1=$?

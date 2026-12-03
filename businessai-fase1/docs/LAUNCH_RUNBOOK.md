@@ -8,23 +8,23 @@ Dominio de Production: **`https://mybusinessai.site`**. Orden recomendado: 0 →
 Vía normal: etiqueta `production:inspect` en el PR #1 (`.github/workflows/production-inspect.yml`).
 Bloqueada mientras el job no reciba `PRODUCTION_DB_URL`: run #6 → `present: false`.
 
-**Alternativa sin GitHub Actions.** Es el mismo script, con las mismas consultas de solo lectura y la misma salida
-(solo PASS/FAIL y BLOCKER, sin conteos). La ejecuta el propietario en su equipo. El valor de la URL no sale de su
-terminal ni queda en el historial.
-
-Requisitos: `bash` 4 o superior (en macOS: `brew install bash`), `psql` (cliente PostgreSQL 15 o superior) y `python3`.
+**Alternativa sin GitHub Actions: `scripts/production/local-plan.sh`.** Usa los mismos scripts que los workflows:
+primero `inspect.sh` y luego `run-local.sh MODE=plan`. Las consultas son de solo lectura y la salida es solo
+PASS/FAIL, sin datos. Lo ejecuta el propietario en su equipo; la URL se pide sin eco y no queda en el historial.
+El script no arranca si están definidas `MODE`, `CONFIRM_PRODUCTION` o `BACKUP_PASSPHRASE`, y rechaza cualquier
+proyecto que no sea `rugqcumiuqrjbfwpuslm`.
+Ensayo local: 68/0, rechazos incluidos, y una ejecución que no hizo respaldo ni aplicó nada.
 
 ```bash
 git clone https://github.com/ortiiz0037-lab/-businessai && cd -- -businessai
-git checkout b113a8a && cd businessai-fase1
-read -rs PRODUCTION_DB_URL && export PRODUCTION_DB_URL   # pegar la URL y pulsar Enter (no se muestra)
-bash scripts/production/inspect.sh
-unset PRODUCTION_DB_URL
+git checkout claude/businessai-platform-audit-vjjcoc && cd businessai-fase1   # requiere el push de 3f8128a o posterior
+docker run --rm -it -v "$PWD":/w -w /w postgres:17 bash
+apt-get update -qq && apt-get install -y -qq python3 openssl >/dev/null       # dentro del contenedor
+bash scripts/production/local-plan.sh                                         # pide la URL (session pooler)
 ```
 
-- La URL debe ser la del *session pooler* (`postgres.rugqcumiuqrjbfwpuslm@…`) o `db.rugqcumiuqrjbfwpuslm.supabase.co`.
-  Cualquier otra se rechaza antes de conectar.
-- Cada sesión usa `default_transaction_read_only=on`. El script no escribe archivos ni sube nada.
+Resultado esperado: `OK: Production inspected and 0005_security_baseline planned`. Con cualquier `FAIL` o `STOPPED`,
+no se continúa.
 
 ## 1. Dominio de Production: `https://mybusinessai.site` 🔒
 
@@ -126,6 +126,11 @@ Solo escribe `smtp_*` y el cuerpo de las dos plantillas, y lo verifica leyendo l
 | `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | LIVE (paso 5) |
 | `RESEND_API_KEY` / `EMAIL_FROM` | Recordatorios de cobro, p. ej. `BusinessAI <no-reply@mail.mybusinessai.site>` |
 | `ANTHROPIC_API_KEY`, `ASSISTANT_SERVER_KEYS` | Opcional: sin ellas el asistente queda cerrado (`docs/INTELLIGENCE.md`) |
+| `PLAID_*`, `BANK_SERVER_KEYS`, `BANK_TOKEN_KEYS` | Opcional: sin ellas la banca queda «no configurada» (`src/lib/banking/config.ts`, `docs/BANKING.md`) |
+| `POS_SERVER_KEYS`, `POS_TOKEN_KEYS`, `POS_CRON_SECRET` y claves de cada proveedor | Opcional: sin ellas el TPV queda «no configurado» (`src/lib/pos/config.ts`, `docs/POS.md`) |
+| `OCR_PROVIDER`, `AZURE_DOCINTEL_*` | Opcional: OCR externo de documentos |
+
+Los módulos opcionales dependen de las migraciones de la fase 2, así que no se activan antes de ella.
 
 ## 5. Stripe LIVE 🔒
 
@@ -204,7 +209,13 @@ Requisitos previos:
 - decisión de gracia (`docs/PRODUCTION_GRACE_OPTIONS.md`).
 
 Pasos:
-1. Fase 1 (0005–0009), una migración por ejecución: `production:plan:<m>` → `production:migrate:<m>`.
+1. Fase 1, una migración por ejecución y en este orden (no es el orden numérico):
+   `0005_security_baseline` → `0007_storage_company_assets` → `0009_private_signatures` → `0006_payments_document_fk`
+   → `0008_definer_function_grants`. Para cada una: `production:plan:<m>` → `production:migrate:<m>`. Si Actions sigue
+   sin secretos, en el contenedor del paso 0 se usa este comando, con `read -rs` para la URL y la frase:
+   `TARGET=<m> MODE=apply CONFIRM_PRODUCTION=rugqcumiuqrjbfwpuslm bash scripts/production/run-local.sh`.
+   Hace plan → respaldo cifrado con prueba de restauración → aplicar → verificar → respaldo posterior. Se detiene
+   ante cualquier FAIL. Guarde la frase de respaldo fuera del equipo.
 2. Fase 2 (0010 en adelante) en una ventana de mantenimiento, con `PRODUCTION_PHASE2_DECISION`.
 3. Merge del PR #1 y despliegue de Production en Vercel.
 4. Prueba real de registro y recuperación con un buzón autorizado: un correo de cada tipo.
