@@ -9,6 +9,17 @@ describe('safeNext', () => {
     expect(safeNext(null)).toBe('/dashboard')
     expect(safeNext(undefined, '/onboarding')).toBe('/onboarding')
   })
+  it('bloquea las variantes que el navegador convierte en otro sitio', () => {
+    // a browser rewrites "\" to "/" and drops tabs / newlines in a Location header
+    for (const v of ['/\\evil.com', '/\\/evil.com', '/\t/evil.com', '/\n/evil.com', '/\r//evil.com', '/ /evil.com', '/\u0000/evil.com', '\\\\evil.com', 'javascript:alert(1)', '/' + 'a'.repeat(2050)]) {
+      expect(safeNext(v)).toBe('/dashboard')
+    }
+  })
+  it('conserva rutas internas con consulta y fragmento', () => {
+    expect(safeNext('/reset-password')).toBe('/reset-password')
+    expect(safeNext('/invite?token=abc&x=1#top')).toBe('/invite?token=abc&x=1#top')
+    expect(safeNext('/%2F%2Fevil.com')).toBe('/%2F%2Fevil.com')   // encoded: stays a path of this site
+  })
 })
 
 describe('schemas', () => {

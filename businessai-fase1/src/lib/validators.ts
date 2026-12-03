@@ -44,6 +44,20 @@ export function fieldErrors(err: z.ZodError, locale: 'es' | 'en' = 'es'): Record
 }
 
 /** Solo rutas internas: evita open redirect. */
+/**
+ * Only a path of THIS site may be a redirect target (no open redirect).
+ * Browsers rewrite "\" to "/" and drop tabs / newlines in a Location header, so "/\evil.com" or "/<TAB>/evil.com"
+ * would become "//evil.com" (another site): backslashes, control characters and whitespace are refused, and the
+ * value must resolve to the same origin.
+ */
 export function safeNext(value: FormDataEntryValue | string | null | undefined, fallback = '/dashboard') {
-  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : fallback
+  if (typeof value !== 'string' || !value.startsWith('/') || value.length > 2048) return fallback
+  if (/[\\\s\u0000-\u001f\u007f]/.test(value)) return fallback
+  const base = 'https://same-origin.invalid'
+  try {
+    if (new URL(value, base).origin !== base) return fallback
+  } catch {
+    return fallback
+  }
+  return value
 }

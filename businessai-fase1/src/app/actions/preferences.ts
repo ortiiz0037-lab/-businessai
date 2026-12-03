@@ -4,14 +4,14 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { COMPANY_COOKIE, listMemberships } from '@/lib/active-company'
 import { LOCALE_COOKIE } from '@/lib/i18n/app'
+import { safeNext } from '@/lib/validators'
 
 const YEAR = 60 * 60 * 24 * 365
 const cookieOptions = { path: '/', maxAge: YEAR, sameSite: 'lax' as const, httpOnly: true, secure: process.env.NODE_ENV === 'production' }
 
 /** Only same-site relative paths (no open redirect). */
 function safeReturn(value: FormDataEntryValue | null): string {
-  const v = typeof value === 'string' ? value : ''
-  return v.startsWith('/') && !v.startsWith('//') && !v.startsWith('/\\') ? v : '/dashboard'
+  return safeNext(value, '/dashboard')
 }
 
 export async function setLocale(formData: FormData) {
