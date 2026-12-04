@@ -222,6 +222,12 @@ Pasos:
 
 ## Pendiente fuera de la plataforma
 
+- **Plan de Supabase de Production (`businessai-dev`, ref `rugqcumiuqrjbfwpuslm`) 🔒 (tiene coste).** El proyecto
+  tuvo que reactivarse; Supabase solo pausa así los proyectos del plan Free (por inactividad), y mientras está pausado
+  la app no funciona para ningún cliente. Antes de aceptar clientes y pagos reales: pasarlo a un plan de pago
+  (Supabase → Organization → Billing) para que no vuelva a pausarse y tenga copias de seguridad diarias. Decisión del
+  propietario.
+
 - Textos legales definitivos (términos, privacidad) y sus versiones en inglés.
 - Correo de soporte visible en la app.
 - Actualizar la descripción del PR #1.
