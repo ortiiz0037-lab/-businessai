@@ -166,6 +166,9 @@ try {
   // Security headers / no secrets in the page.
   const html = await (await fetch(`${BASE}/`)).text()
   check(!/sk_(test|live)_|service_role/i.test(html), 'no secret keys in the public HTML')
+  // after a password reset the person lands on sign-in with a notice
+  await page.goto(`${BASE}/login?reset=done`)
+  check(/Contraseña actualizada|Password updated/.test(await page.locator('[role="status"]').first().textContent({ timeout: 10000 }).catch(() => '') ?? ''), '/login?reset=done shows the password-updated notice')
   // environment markers (public values only) so a deployment's environment can be checked with "view source"
   const login = await (await fetch(`${BASE}/login`)).text()
   check(/<meta name="ba-env" content="(development|staging|production)"/.test(login), 'the login page names its environment (ba-env)')

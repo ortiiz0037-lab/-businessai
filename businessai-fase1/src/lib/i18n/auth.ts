@@ -3,7 +3,7 @@ import type { Locale } from '@/lib/i18n/landing'
 /** Texts of the sign-in / sign-up screens (es / en). Server validation messages stay in Spanish. */
 export type AuthCopy = {
   panel: { title: string; subtitle: string; points: { title: string; text: string }[]; footer: string }
-  login: { title: string; subtitle: string; email: string; password: string; submit: string; noAccount: string; signup: string; confirmError: string; pricing: string; forgot: string }
+  login: { title: string; subtitle: string; email: string; password: string; submit: string; noAccount: string; signup: string; confirmError: string; resetDone: string; pricing: string; forgot: string }
   forgot: { title: string; subtitle: string; email: string; submit: string; back: string; linkError: string }
   reset: { title: string; subtitle: string; password: string; confirm: string; submit: string; expired: string; requestNew: string }
   signup: { title: string; subtitle: string; name: string; email: string; password: string; submit: string; haveAccount: string; login: string; chosen: (plan: string, days: number) => string; change: string; legal: [string, string, string, string] }
@@ -26,7 +26,7 @@ const es: AuthCopy = {
   login: {
     title: 'Bienvenido de nuevo', subtitle: 'Inicia sesión en tu espacio de trabajo.',
     email: 'Correo electrónico', password: 'Contraseña', submit: 'Iniciar sesión',
-    noAccount: '¿No tienes cuenta?', signup: 'Crea una gratis', confirmError: 'El enlace de confirmación no es válido o expiró.',
+    noAccount: '¿No tienes cuenta?', signup: 'Crea una gratis', confirmError: 'El enlace de confirmación no es válido o expiró.', resetDone: 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.',
     pricing: 'Ver planes y precios', forgot: '¿Olvidaste tu contraseña?',
   },
   forgot: {
@@ -64,7 +64,7 @@ const en: AuthCopy = {
   login: {
     title: 'Welcome back', subtitle: 'Sign in to your workspace.',
     email: 'Email', password: 'Password', submit: 'Sign in',
-    noAccount: 'No account yet?', signup: 'Create one for free', confirmError: 'The confirmation link is invalid or has expired.',
+    noAccount: 'No account yet?', signup: 'Create one for free', confirmError: 'The confirmation link is invalid or has expired.', resetDone: 'Password updated. Sign in with your new password.',
     pricing: 'See plans and pricing', forgot: 'Forgot your password?',
   },
   forgot: {

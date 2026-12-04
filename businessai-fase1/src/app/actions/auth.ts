@@ -100,5 +100,8 @@ export async function updatePassword(_: FormState, formData: FormData): Promise<
     if (error.code === 'same_password') return { error: en ? 'The new password must be different from the previous one.' : 'La nueva contraseña debe ser distinta de la anterior.' }
     return { error: en ? 'The password could not be changed. Please try again.' : 'No se pudo cambiar la contraseña. Inténtalo de nuevo.' }
   }
-  redirect('/dashboard?password=updated')
+  // The recovery link opened a session only to change the password: close it and return to sign-in, so the
+  // person proves the new password works (and a shared device is not left signed in).
+  await supabase.auth.signOut()
+  redirect(en ? '/login?reset=done&lang=en' : '/login?reset=done')
 }

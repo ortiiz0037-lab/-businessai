@@ -6,8 +6,8 @@ import { safeNext } from '@/lib/validators'
 import { AUTH } from '@/lib/i18n/auth'
 import { pageLocale } from '@/lib/i18n/server'
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; error?: string; lang?: string }> }) {
-  const { next, error, lang } = await searchParams
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; error?: string; lang?: string; reset?: string }> }) {
+  const { next, error, lang, reset } = await searchParams
   const locale = await pageLocale(lang)
   const t = AUTH[locale]
   const withLang = (href: string) => (locale === 'en' ? `${href}${href.includes('?') ? '&' : '?'}lang=en` : href)
@@ -24,6 +24,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           <p className="text-xs"><Link href={locale === 'en' ? '/?lang=en#pricing' : '/precios'} className="hover:text-fg">{t.login.pricing}</Link></p>
         </div>
       }>
+      {reset === 'done' && (
+        <p role="status" className="alert-success mb-5">{t.login.resetDone}</p>
+      )}
       {error === 'confirm' && (
         <p role="alert" className="alert-danger mb-5">{t.login.confirmError}</p>
       )}
