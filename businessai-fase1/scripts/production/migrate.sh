@@ -17,14 +17,22 @@
 # docs/PRODUCTION_GRACE_OPTIONS.md): "a" (apply with Stripe LIVE ready) or "b" (grace period, once its own
 # migration exists and was applied) — otherwise it refuses. Postponing (option c) simply means no phase 2 run.
 # Env: PRODUCTION_DB_URL, TARGET, MODE, [PHASE2_DECISION], [PG_BIN]. Prints no data, no URL.
+#   SQL_TRANSPORT=https: MODE=plan only, over the read-only HTTPS endpoint (sql-https.mjs); no DB URL.
 # =====================================================================
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/lib.sh"
 ROOT=$(cd "$here/../.." && pwd)
-strict_production_url "${PRODUCTION_DB_URL:-}" || exit 1
 TARGET="${TARGET:-}"; MODE="${MODE:-plan}"
 [[ "$MODE" == plan || "$MODE" == apply ]] || { echo "ERROR: MODE must be plan or apply"; exit 1; }
+HTTPS=0
+if [[ "${SQL_TRANSPORT:-psql}" == https ]]; then
+  # the HTTPS transport is read-only: it can only plan, never apply
+  [[ "$MODE" == plan ]] || { echo "ERROR: SQL_TRANSPORT=https can only plan (it has no write access). Nothing was done."; exit 1; }
+  HTTPS=1
+else
+  strict_production_url "${PRODUCTION_DB_URL:-}" || exit 1
+fi
 prod_order | grep -qx -- "$TARGET" || { echo "ERROR: '$TARGET' is not a Production migration (0005 … 0045 in ORDER)"; exit 1; }
 file="$ROOT/supabase/migrations/$TARGET.sql"; [[ -f "$file" ]] || { echo "ERROR: $TARGET.sql not found"; exit 1; }
 if ! is_phase1 "$TARGET"; then
@@ -34,8 +42,12 @@ if ! is_phase1 "$TARGET"; then
     *) echo "ERROR: $TARGET is phase 2: it needs the owner's decision on companies without a subscription (PHASE2_DECISION = a or b; see docs/PRODUCTION_GRACE_OPTIONS.md). Nothing was done."; exit 1 ;;
   esac
 fi
+if (( HTTPS )); then
+  ro() { node "$here/sql-https.mjs" -tA "$@"; }
+else
 PG_BIN=${PG_BIN:-$(dirname "$(command -v psql)")}
 ro() { PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 "$PG_BIN/psql" "$PRODUCTION_DB_URL" -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
+fi
 fail=0
 ok() { if [[ "$1" == "$2" ]]; then echo "PASS: $3"; else fail=1; echo "FAIL: $3 (got '$1', want '$2')"; fi; }
 

@@ -17,16 +17,22 @@
 #   5. 0010 impact: no subscription breaks 0010's plan key (PASS/FAIL); whether existing companies would lose
 #      creation rights or are at plan limits is reported as a yes/no BLOCKER for the owner's decision, no counts;
 #   6. verify_after_migrations baseline 0,12,4,2,t,12,11,0,,,f,t.
-# Env: PRODUCTION_DB_URL, [PG_BIN].
+# Env: PRODUCTION_DB_URL, [PG_BIN] — or SQL_TRANSPORT=https (no DB URL; see sql-https.mjs), [SUPABASE_ACCESS_TOKEN].
 # =====================================================================
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/lib.sh"
 ROOT=$(cd "$here/../.." && pwd); INS="$ROOT/supabase/inspect"
+if [[ "${SQL_TRANSPORT:-psql}" == https ]]; then
+  # HTTPS read-only endpoint of the Supabase Management API (scripts/production/sql-https.mjs): same SQL, same output
+  ro()  { node "$here/sql-https.mjs" -tA "$@"; }
+  roh() { node "$here/sql-https.mjs" -A "$@"; }
+else
 strict_production_url "${PRODUCTION_DB_URL:-}" || exit 1
 PG_BIN=${PG_BIN:-$(dirname "$(command -v psql)")}
 ro()  { PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 "$PG_BIN/psql" "$PRODUCTION_DB_URL" -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
 roh() { PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 "$PG_BIN/psql" "$PRODUCTION_DB_URL" -X -q -A -P footer=off -v ON_ERROR_STOP=1 "$@"; }
+fi
 # value of column NAME in the first data row of a headed, '|' separated output given on stdin
 col() { awk -F'|' -v c="$1" 'NR==1{for(i=1;i<=NF;i++) if($i==c) k=i; next} k{print $k; exit}'; }
 fail=0

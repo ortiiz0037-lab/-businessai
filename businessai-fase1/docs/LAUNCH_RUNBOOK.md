@@ -26,6 +26,29 @@ bash scripts/production/local-plan.sh                                         # 
 Resultado esperado: `OK: Production inspected and 0005_security_baseline planned`. Con cualquier `FAIL` o `STOPPED`,
 no se continúa.
 
+**Alternativa por HTTPS, sin puerto PostgreSQL y sin ejecutar nada en tu equipo: `SQL_TRANSPORT=https`.**
+`inspect.sh` y el plan de `migrate.sh` envían el mismo SQL al endpoint de **solo lectura** de la Management API:
+`POST https://api.supabase.com/v1/projects/rugqcumiuqrjbfwpuslm/database/query/read-only`. Es Beta; según la
+especificación OpenAPI oficial, solo necesita el permiso `database_read` (scope OAuth `database:read`).
+El cliente es `scripts/production/sql-https.mjs`. El Ref y el host están fijados en el código, y cada consulta se
+envuelve como un único `SELECT`, así que un `DELETE`, una segunda sentencia o un `WITH` que escribe dan error.
+`migrate.sh` rechaza `MODE=apply` por esta vía.
+Ensayo local con un sustituto del endpoint: salida idéntica byte a byte a la de psql y ninguna escritura.
+
+```bash
+SQL_TRANSPORT=https bash scripts/production/inspect.sh
+SQL_TRANSPORT=https TARGET=0005_security_baseline MODE=plan bash scripts/production/migrate.sh
+```
+
+El token debe ser un **token personal con alcance limitado** (fine-grained, `sbp_…`): solo la organización del
+proyecto, solo el permiso **Database read**, sin ningún permiso de escritura y con caducidad corta. Se guarda como
+secreto de red del entorno de Claude para `api.supabase.com`, o en `SUPABASE_ACCESS_TOKEN` en tu equipo. Se revoca
+en Supabase → Account → Access Tokens.
+
+Comprobar que el Preview usa Staging, sin token: abre `https://staging.mybusinessai.site/login` con tu sesión de
+Vercel → «Ver código fuente» → `ba-env` debe valer `staging` y `ba-supabase-ref`, `wbfpvxptoujgvflljasc`.
+Ambos valores ya son públicos en el JavaScript de la página.
+
 ## 1. Dominio de Production: `https://mybusinessai.site` 🔒
 
 Origen decidido por el propietario: **`https://mybusinessai.site`** (dominio raíz). `www.mybusinessai.site` solo redirige

@@ -93,6 +93,53 @@ grep -q '^OK: Production inspected' "$WORK/lp.out" || sed -n '1,60p' "$WORK/lp.o
 check "$(grep -c '^OK: Production inspected and 0005_security_baseline planned' "$WORK/lp.out")" 1 "…and it says so"
 check "$(enc_count)/$(next_now)" "0/0005_security_baseline" "local-plan.sh took no backup and applied nothing"
 
+echo "== HTTPS transport (sql-https.mjs): same output as psql, read-only, plan only"
+# a local stand-in for POST /v1/projects/<ref>/database/query/read-only, backed by the stand-in database in a
+# read-only session (rehearsal only: sql-https.mjs accepts no other non-Supabase base than http://127.0.0.1:<port>)
+cat > "$WORK/fake-api.mjs" <<'JS'
+import { createServer } from 'node:http'
+import { execFileSync } from 'node:child_process'
+const [psql, url] = process.argv.slice(2)
+const path = '/v1/projects/rugqcumiuqrjbfwpuslm/database/query/read-only'
+const srv = createServer((req, res) => {
+  let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+    if (req.method !== 'POST' || req.url !== path) { res.writeHead(404).end('{"message":"not found"}'); return }
+    try {
+      const { query } = JSON.parse(b)
+      const out = execFileSync(psql, [url, '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', `select coalesce(json_agg(t), '[]'::json) from (${query}) t`],
+        { env: { ...process.env, PGOPTIONS: '-c default_transaction_read_only=on' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      res.writeHead(201, { 'content-type': 'application/json' }).end(out)
+    } catch (e) { res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ message: String(e.stderr || 'failed').split('\n')[0] })) }
+  })
+})
+srv.listen(0, '127.0.0.1', () => console.log(srv.address().port))
+JS
+# loopback only (the rehearsal runs with no network, e.g. under `unshare -n`, where lo starts down)
+python3 -I -c 'import socket,fcntl,struct; fcntl.ioctl(socket.socket(), 0x8914, struct.pack("16sH", b"lo", 0x1|0x8|0x40))' 2>/dev/null || true
+coproc FAKE { exec node "$WORK/fake-api.mjs" "$PG_BIN/psql" "$PRODUCTION_DB_URL"; }
+read -r -t 20 api_port <&"${FAKE[0]}"
+export SQL_HTTPS_BASE="http://127.0.0.1:$api_port"
+sums_before="$(checksums)"
+bash "$HERE/inspect.sh" > "$WORK/inspect-psql.out" 2>&1; r_psql=$?
+SQL_TRANSPORT=https bash "$HERE/inspect.sh" > "$WORK/inspect-https.out" 2>&1; r_https=$?
+check "$r_psql/$r_https" "0/0" "inspect.sh passes over psql and over HTTPS"
+check "$(cmp -s "$WORK/inspect-psql.out" "$WORK/inspect-https.out" && echo same || { diff "$WORK/inspect-psql.out" "$WORK/inspect-https.out" | head -20 >&2; echo differs; })" same "…with byte-identical output"
+(cd "$ROOT" && TARGET=0005_security_baseline MODE=plan bash "$HERE/migrate.sh") > "$WORK/plan-psql.out" 2>&1; r_psql=$?
+(cd "$ROOT" && SQL_TRANSPORT=https TARGET=0005_security_baseline MODE=plan bash "$HERE/migrate.sh") > "$WORK/plan-https.out" 2>&1; r_https=$?
+check "$r_psql/$r_https" "0/0" "plan of 0005 passes over psql and over HTTPS"
+check "$(cmp -s "$WORK/plan-psql.out" "$WORK/plan-https.out" && echo same || echo differs)" same "…with byte-identical output"
+check "$(SQL_TRANSPORT=https TARGET=0005_security_baseline MODE=apply CONFIRM_PRODUCTION=$p bash "$HERE/migrate.sh" >/dev/null 2>&1; echo $?)" 1 "migrate.sh refuses MODE=apply over HTTPS"
+# each refusal must come from the database for the right reason (not from an unreachable server)
+sh_https() { node "$HERE/sql-https.mjs" -tA -c "$1" 2>&1; echo "exit=$?"; }
+check "$(sh_https 'select 1 as one, true as t, null::text as n')" "$(printf '1|t|\nexit=0')" "control: a SELECT answers through the local endpoint, formatted like psql -tA"
+check "$(sh_https 'delete from public.clients' | grep -c 'HTTP 500: ERROR:  syntax error')" 1 "a DELETE cannot run through sql-https.mjs (syntax error once wrapped)"
+check "$(sh_https 'select 1; delete from public.clients' | grep -c 'HTTP 500: ERROR:  syntax error')" 1 "…nor a second statement"
+check "$(sh_https 'with d as (delete from public.clients returning 1) select * from d' | grep -c 'HTTP 500: ERROR:  WITH clause containing a data-modifying statement must be at the top level')" 1 "…nor a data-modifying WITH"
+check "$(SQL_HTTPS_BASE=https://example.com node "$HERE/sql-https.mjs" -tA -c 'select 1' >/dev/null 2>&1; echo $?)" 1 "sql-https.mjs refuses any other host"
+check "$(checksums)" "$sums_before" "the HTTPS checks changed nothing in the database"
+check "$(enc_count)/$(next_now)" "0/0005_security_baseline" "…no backup, nothing applied"
+unset SQL_HTTPS_BASE; kill "$FAKE_PID" 2>/dev/null; wait "$FAKE_PID" 2>/dev/null
+
 echo "== Phase 1: plan, backup before, apply, verify, backup after — one migration at a time"
 step=0
 for m in $PHASE1; do

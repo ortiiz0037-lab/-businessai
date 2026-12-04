@@ -166,6 +166,10 @@ try {
   // Security headers / no secrets in the page.
   const html = await (await fetch(`${BASE}/`)).text()
   check(!/sk_(test|live)_|service_role/i.test(html), 'no secret keys in the public HTML')
+  // environment markers (public values only) so a deployment's environment can be checked with "view source"
+  const login = await (await fetch(`${BASE}/login`)).text()
+  check(/<meta name="ba-env" content="(development|staging|production)"/.test(login), 'the login page names its environment (ba-env)')
+  check(/<meta name="ba-supabase-ref" content="([a-z0-9]{20}|other)"/.test(login), '…and its Supabase project ref (ba-supabase-ref)')
   await browser.close()
 } catch (error) {
   failed++
