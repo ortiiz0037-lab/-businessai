@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr'
+import { supabaseUrl } from '@/lib/env'
 import { NextResponse, type NextRequest } from 'next/server'
 
 // Páginas públicas: autenticación y páginas informativas (precios y textos legales).
@@ -26,7 +27,7 @@ export async function updateSession(request: NextRequest) {
 
   let response = NextResponse.next({ request })
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    supabaseUrl(),
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
     {
       cookies: {

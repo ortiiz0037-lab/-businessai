@@ -12,7 +12,14 @@ modo de Stripe y sus propias variables.
 | `APP_ENV` | `development` | `staging` | `production` |
 | Variables | `.env.local` (no se sube a git) | Vercel → Environment Variables → **Preview** | Vercel → Environment Variables → **Production** |
 
+Project Ref fijados en el código (`src/lib/env.ts`, `scripts/production/lib.sh`, workflows de staging):
+Producción = `rugqcumiuqrjbfwpuslm` (el proyecto se llama **`businessai-dev`**: el nombre es histórico, **no** es
+desarrollo); Staging = `wbfpvxptoujgvflljasc` (`businessai-staging`). Desarrollo usa Staging o el Supabase local.
+
 Barreras automáticas (`src/lib/env.ts`):
+- Con `APP_ENV` distinto de `production` (o sin definir), una `NEXT_PUBLIC_SUPABASE_URL` del proyecto de producción se
+  **rechaza** en todo cliente de servidor (proxy, páginas, service role, webhooks). Con `APP_ENV=production`, la de
+  Staging se **rechaza**. Por eso `APP_ENV=production` es obligatoria en Vercel Production.
 - Con `APP_ENV` distinto de `production`, una clave `sk_live_`/`rk_live_` se **rechaza**.
 - Con `APP_ENV=production`, una clave `sk_test_` se **rechaza**.
 - `NEXT_PUBLIC_APP_URL` debe ser `https` fuera de desarrollo y es **obligatoria en Production**: sin ella los correos de recuperación de contraseña no se envían (la app nunca usa el encabezado `Host` para construir enlaces; en Preview usa `VERCEL_URL`).

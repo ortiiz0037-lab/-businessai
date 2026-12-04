@@ -101,6 +101,46 @@ export function isStripeConfigured(source: Source = process.env): boolean {
   }
 }
 
+/**
+ * Pinned Supabase projects (same refs as scripts/production/lib.sh and the staging workflows).
+ * NOTE: the PRODUCTION project is named "businessai-dev" in Supabase — the name is historical.
+ */
+export const PRODUCTION_SUPABASE_REF = 'rugqcumiuqrjbfwpuslm'
+export const STAGING_SUPABASE_REF = 'wbfpvxptoujgvflljasc'
+
+/** Project ref of a Supabase URL (`https://<ref>.supabase.co`), or null for any other host (local stack, custom domain). */
+export function supabaseRef(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase()
+    const m = /^([a-z0-9]{20})\.supabase\.(co|in)$/.exec(host)
+    return m ? m[1] : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Refuses a Supabase project that belongs to another environment, so that development or a Vercel Preview can
+ * never read or write Production data, and Production never runs on the Staging database. Fails closed.
+ */
+export function assertSupabaseProjectAllowed(url: string | undefined, env: AppEnv = getAppEnv()) {
+  const ref = supabaseRef(url)
+  if (env !== 'production' && ref === PRODUCTION_SUPABASE_REF) {
+    throw new ConfigError(`Refusing the PRODUCTION Supabase project in APP_ENV=${env}; use businessai-staging or the local stack`)
+  }
+  if (env === 'production' && ref === STAGING_SUPABASE_REF) {
+    throw new ConfigError('Refusing the STAGING Supabase project in APP_ENV=production')
+  }
+}
+
+/** NEXT_PUBLIC_SUPABASE_URL after the environment check above. */
+export function supabaseUrl(source: Source = process.env): string {
+  const url = source.NEXT_PUBLIC_SUPABASE_URL?.trim() ?? ''
+  assertSupabaseProjectAllowed(url, getAppEnv(source))
+  return url
+}
+
 /** Supabase service role (server only): webhook and billing writes. */
 export function getServiceRoleConfig(source: Source = process.env) {
   assertServer()
@@ -109,5 +149,6 @@ export function getServiceRoleConfig(source: Source = process.env) {
   if (!url || !key) {
     throw new ConfigError('NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required')
   }
+  assertSupabaseProjectAllowed(url, getAppEnv(source))
   return { url, key }
 }

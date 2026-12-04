@@ -4,9 +4,10 @@
  * HMAC signature (0042); RLS hides every table from it.
  */
 import { createClient } from '@supabase/supabase-js'
+import { supabaseUrl } from '@/lib/env'
 
 export function createAnonServerClient() {
-  return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, {
+  return createClient(supabaseUrl(), process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 }
