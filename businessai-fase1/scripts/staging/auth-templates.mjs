@@ -64,6 +64,13 @@ async function main() {
   }
   if (Object.values(plans).some((p) => p.op === 'blocked')) process.exit(1)
   const patch = Object.fromEntries(Object.entries(plans).filter(([, p]) => p.op === 'update').map(([k, p]) => [FIELDS[k], p.content]))
+  if (process.argv.includes('--check')) {
+    // scheduled health check (read-only): any template that is not the token_hash link is drift
+    const drift = Object.values(plans).some((p) => p.op !== 'none')
+    console.log(drift ? 'FAIL: templates drifted from the token_hash links (run the plan label to see what apply would do)' : 'PASS: templates use the token_hash links')
+    if (drift) process.exit(1)
+    return
+  }
   if (!apply) { console.log('PLAN ONLY — nothing was written.'); return }
   if (Object.keys(patch).length) { await call('PATCH', patch); console.log(`Written: ${Object.keys(patch).join(', ')}`) }
   else console.log('Nothing to write.')

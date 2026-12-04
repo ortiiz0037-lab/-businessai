@@ -117,6 +117,14 @@ async function main() {
   const target = smtpPatch({ domain, name, key: '[secret]' })
   console.log(`Would set: ${target.smtp_host}:${target.smtp_port}, user ${target.smtp_user}, password = the Resend key (secret), from ${name} <${target.smtp_admin_email}>`)
   if (site || dns.some((d) => !d.ok)) { console.log('STOP — nothing written (see FAIL lines).'); process.exit(1) }
+  if (process.argv.includes('--check')) {
+    // scheduled health check (read-only): Staging must send through Resend, from the expected sender, with a key
+    // Resend accepts; anything else is drift that stops recovery / confirmation emails
+    const live = cfg.smtp_host === SMTP.host && String(cfg.smtp_port) === SMTP.port && cfg.smtp_user === SMTP.user && cfg.smtp_admin_email === target.smtp_admin_email
+    console.log(`${live ? 'PASS' : 'FAIL'}: Staging Auth sends through ${SMTP.host} from ${target.smtp_admin_email}`)
+    if (!live || keyState !== 'accepted') process.exit(1)
+    return
+  }
   if (!apply) { console.log('PLAN ONLY — nothing was written.'); return }
   if (!env.RESEND_SMTP_KEY?.startsWith('re_')) throw new Error('secret STAGING_RESEND_SMTP_KEY is not set or is not a Resend API key')
   if (keyState !== 'accepted') { console.log('STOP — the stored Resend key is not accepted by Resend: create a new Sending-access key in Resend, replace the Staging Resend key secret in GitHub, run again. Nothing written.'); process.exit(1) }

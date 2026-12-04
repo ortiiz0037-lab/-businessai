@@ -4,7 +4,8 @@ name: Staging Auth email templates (link format)
 #   label `staging:auth-templates-plan`  → READ-ONLY: Site URL check + what would change.
 #   label `staging:auth-templates-apply` → replaces ONLY the link in "Confirm signup" and "Reset password"
 #                                          ({{ .ConfirmationURL }} → token_hash link), then reads back to verify.
-# Needs the repository secret SUPABASE_ACCESS_TOKEN (a Supabase access token, Management API). Sends no email;
+# Secrets (docs/SUPABASE_CREDENTIALS.md): STAGING_SUPABASE_CONFIG_READ_TOKEN (plan), STAGING_SUPABASE_CONFIG_WRITE_TOKEN
+# (apply only). Sends no email;
 # no Stripe, Vercel, database or Production change (production ref refused, staging ref pinned).
 
 on:
@@ -18,7 +19,8 @@ jobs:
   templates:
     concurrency: staging
     if: >-
-      (github.event.label.name == 'staging:auth-templates-plan' || github.event.label.name == 'staging:auth-templates-apply') &&
+      (github.event.label.name == 'staging:auth-templates-plan' ||
+       (github.event.label.name == 'staging:auth-templates-apply' && github.event.sender.login == github.repository_owner)) &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -38,12 +40,14 @@ jobs:
           node-version: 22
       - name: Guard (staging only; names only, never values)
         env:
-          HAS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          HAS_READ: ${{ secrets.STAGING_SUPABASE_CONFIG_READ_TOKEN != '' }}
+          HAS_WRITE: ${{ secrets.STAGING_SUPABASE_CONFIG_WRITE_TOKEN != '' }}
         run: |
           [ "$STAGING_PROJECT_REF" = "$PINNED_STAGING_REF" ] || { echo "ERROR: not the pinned staging project"; exit 1; }
-          [ "$HAS_TOKEN" = true ] || { echo "ERROR: repository secret SUPABASE_ACCESS_TOKEN is not set"; exit 1; }
+          if [ "$MODE" = apply ]; then [ "$HAS_WRITE" = true ] || { echo "ERROR: repository secret STAGING_SUPABASE_CONFIG_WRITE_TOKEN is not set"; exit 1; }
+          else [ "$HAS_READ" = true ] || { echo "ERROR: repository secret STAGING_SUPABASE_CONFIG_READ_TOKEN is not set"; exit 1; }; fi
           echo "Mode: $MODE · project $STAGING_PROJECT_REF (staging)"
       - name: Auth email templates (Confirm signup, Reset password)
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ github.event.label.name == 'staging:auth-templates-apply' && secrets.STAGING_SUPABASE_CONFIG_WRITE_TOKEN || secrets.STAGING_SUPABASE_CONFIG_READ_TOKEN }}
         run: node scripts/staging/auth-templates.mjs --$MODE
