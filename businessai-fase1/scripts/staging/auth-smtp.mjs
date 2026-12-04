@@ -96,6 +96,10 @@ async function main() {
     console.log(`  send.${domain}: ${shown.join(' · ')}`)
   }
 
+  // the Resend key first: its result does not depend on the Supabase token
+  let keyState = 'absent'
+  if (env.RESEND_SMTP_KEY) keyState = await smtpLogin({ pass: env.RESEND_SMTP_KEY })
+  console.log(`${keyState === 'accepted' ? 'PASS' : 'FAIL'}: the stored Resend key ${keyState === 'accepted' ? 'logs in to' : `does not log in to (${keyState})`} ${SMTP.host}:${SMTP.port} — no email sent`)
   const url = `https://api.supabase.com/v1/projects/${env.STAGING_PROJECT_REF}/config/auth`
   const call = async (method, body) => {
     const res = await fetch(url, { method, headers: { Authorization: `Bearer ${env.SUPABASE_ACCESS_TOKEN}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
@@ -110,9 +114,6 @@ async function main() {
   console.log(`Current SMTP: ${cfg.smtp_host ? `${cfg.smtp_host}:${cfg.smtp_port} as ${cfg.smtp_user}, from ${cfg.smtp_sender_name ?? ''} <${cfg.smtp_admin_email ?? ''}>` : 'Supabase default email service'}`)
   const rec = String(cfg.mailer_templates_recovery_content ?? '')
   console.log(`Email rate limit: ${cfg.rate_limit_email_sent ?? 'unknown'} per hour · recovery template uses token_hash: ${rec ? /token_hash=\{\{ *\.TokenHash *\}\}/.test(rec) : 'default template'}`)
-  let keyState = 'absent'
-  if (env.RESEND_SMTP_KEY) keyState = await smtpLogin({ pass: env.RESEND_SMTP_KEY })
-  console.log(`${keyState === 'accepted' ? 'PASS' : 'FAIL'}: the stored Resend key ${keyState === 'accepted' ? 'logs in to' : `does not log in to (${keyState})`} ${SMTP.host}:${SMTP.port} — no email sent`)
   const target = smtpPatch({ domain, name, key: '[secret]' })
   console.log(`Would set: ${target.smtp_host}:${target.smtp_port}, user ${target.smtp_user}, password = the Resend key (secret), from ${name} <${target.smtp_admin_email}>`)
   if (site || dns.some((d) => !d.ok)) { console.log('STOP — nothing written (see FAIL lines).'); process.exit(1) }
