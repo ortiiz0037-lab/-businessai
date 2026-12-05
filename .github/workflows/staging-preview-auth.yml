@@ -27,6 +27,8 @@ jobs:
       STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
       STAGING_URL: ${{ vars.STAGING_URL }}
       EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+      # NEXT_PUBLIC_APP_URL of the Preview: where Supabase's emailed links must come back
+      EXPECTED_LINK_HOST: staging.mybusinessai.site
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

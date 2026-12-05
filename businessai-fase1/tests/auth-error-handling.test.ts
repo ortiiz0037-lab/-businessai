@@ -127,6 +127,14 @@ describe('preview-auth-check (workflow script)', () => {
     expect((seen[0].headers as Record<string, string>)['x-vercel-protection-bypass']).toBe('BYPASSVALUE')
     expect(r.lines.join('\n')).not.toContain('BYPASSVALUE')
   })
+  it('compares the link host with EXPECTED_LINK_HOST when the check calls another alias of the Preview', async () => {
+    const f = async (url: string) => url.endsWith('/login')
+      ? new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+      : new Response(JSON.stringify(healthy), { status: 200, headers: { 'content-type': 'application/json' } })
+    const env = { STAGING_URL: 'https://businessai-git-branch.vercel.app/', EXPECTED_COMMIT: 'abcdef1' }
+    expect((await run({ ...env, EXPECTED_LINK_HOST: 'staging.mybusinessai.site' }, f, async () => {})).ok).toBe(true)
+    expect((await run(env, f, async () => {})).ok).toBe(false)
+  })
   it('refuses a non-https or Production URL', async () => {
     await expect(run({ STAGING_URL: 'http://x' })).rejects.toThrow(/https/)
     await expect(run({ STAGING_URL: 'https://rugqcumiuqrjbfwpuslm.example' })).rejects.toThrow(/Production/)

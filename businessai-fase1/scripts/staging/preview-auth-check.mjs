@@ -66,7 +66,8 @@ export async function run(env, fetchImpl = fetch, sleep = (ms) => new Promise((r
   if (want && h.commit !== want) throw new Error(`the Preview still serves commit ${h.commit ?? '?'}, not ${want}`)
   const page = await fetchImpl(`${base}/login`, { headers, redirect: 'manual', cache: 'no-store' })
   const meta = metaOf(await page.text())
-  return judge(h, meta, new URL(base).host)
+  // emailed links use NEXT_PUBLIC_APP_URL (the Staging domain), which may differ from the alias the check calls
+  return judge(h, meta, (env.EXPECTED_LINK_HOST ?? '').trim() || new URL(base).host)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
