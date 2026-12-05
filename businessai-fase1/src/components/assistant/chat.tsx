@@ -114,8 +114,10 @@ function blockedText(status: AssistantStatus | null, locale: Locale): string | n
 
 const newKey = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`)
 
-export function AssistantChat({ locale, status, initial, compact = false, onConversation }: {
+export function AssistantChat({ locale, status, initial, compact = false, onConversation, initialText }: {
   locale: Locale
+  /** text placed in the composer (e.g. a request handed over from Document Studio); never sent by itself */
+  initialText?: string
   status: AssistantStatus | null
   initial?: { conversationId: string | null; messages: ChatMessage[]; actions: ChatAction[] }
   compact?: boolean
@@ -126,7 +128,7 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
   const [conversationId, setConversationId] = useState<string | null>(initial?.conversationId ?? null)
   const [messages, setMessages] = useState<ChatMessage[]>(initial?.messages ?? [])
   const [actions, setActions] = useState<ChatAction[]>(initial?.actions ?? [])
-  const [text, setText] = useState('')
+  const [text, setText] = useState(initialText ?? '')
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [live, setLive] = useState<{ text: string; tools: TraceEntry[]; model: string | null }>({ text: '', tools: [], model: null })

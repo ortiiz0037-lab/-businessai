@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto'
 import { COPY } from '@/lib/assistant/copy'
 import { KINDS, type Kind } from '@/lib/studio/model'
 import { createAssistantDraft } from '@/lib/studio/draft'
+import { BODY_LIMITS } from '@/lib/studio/assistant'
 
 export type ChatMessage = { id: number; role: 'user' | 'assistant'; content: string; tools: TraceEntry[]; status: string; created_at: string; turn: TurnMeta | null }
 export type TurnMeta = { model: string | null; tier: string | null; verification: string | null; status: string; cost: string | null }
@@ -221,6 +222,7 @@ const REGENERATE = 'VERIFICATION FAILED: your answer contains figures, dates or 
 // ------------------------------------------------------------- confirmed actions (A6)
 const DraftPayload = z.object({
   kind: z.enum(KINDS as unknown as [Kind, ...Kind[]]), title: z.string().min(1).max(160), instruction: z.string().min(5).max(4000),
+  body: z.array(z.object({ type: z.enum(['heading', 'paragraph']), text: z.string().min(1).max(BODY_LIMITS.chars) }).strict()).max(BODY_LIMITS.sections).optional(),
   refs: z.object({ client: z.uuid().nullable(), source_document: z.uuid().nullable(), employee: z.uuid().nullable(), vendor: z.uuid().nullable() }).strict(),
 }).strict()
 
@@ -245,7 +247,7 @@ async function executeAction(s: Session, signer: ServerSigner, actionId: string)
     const payload = DraftPayload.safeParse(claimed.payload)
     if (!payload.success) result = { ok: false, error: 'invalid_payload' }
     else {
-      const r = await createAssistantDraft(s.supabase, claimed.company_id, { instruction: payload.data.instruction, kind: payload.data.kind, title: payload.data.title, refs: payload.data.refs, locale: s.locale, today: today() }, {
+      const r = await createAssistantDraft(s.supabase, claimed.company_id, { instruction: payload.data.instruction, body: payload.data.body, kind: payload.data.kind, title: payload.data.title, refs: payload.data.refs, locale: s.locale, today: today() }, {
         docId: claimed.progress?.doc_id ?? null,
         onCreated: async (id, version) => {
           const progress = JSON.stringify({ doc_id: id, version })

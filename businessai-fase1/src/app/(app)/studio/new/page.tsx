@@ -8,6 +8,7 @@ import { bindingOptions } from '@/lib/studio/options'
 import { FINANCE_KINDS, systemTemplates, templatesFor } from '@/lib/studio/templates'
 import { KINDS, kindLabel, studioMessage } from '@/lib/studio/model'
 import { assistantDraft, createDocument } from '@/app/actions/studio'
+import { assistantStatus } from '@/lib/assistant/service'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,11 +18,14 @@ export default async function NewStudioDocument({ searchParams }: { searchParams
   const { locale, tr, supabase, companyId, access } = await studioPage()
   if (!access.view || !access.available) return <NoStudioAccess tr={tr} unavailable={!access.available} />
   if (!access.edit) return <NoStudioAccess tr={tr} unavailable={false} />
-  const [options, { data: own }, financeReady] = await Promise.all([
+  const [options, { data: own }, financeReady, ai] = await Promise.all([
     bindingOptions(supabase, companyId, access),
     supabase.from('studio_templates').select('id, kind, name, description').eq('company_id', companyId).eq('status', 'active').order('name'),
     studioFinanceReady(supabase, companyId),
+    assistantStatus().catch(() => null),
   ])
+  // the language model writes the draft only through the central assistant (permissions, limits, audit, confirmation)
+  const aiReady = Boolean(ai?.configured && ai.allowed)
   const system = templatesFor(systemTemplates(locale), financeReady)   // without 0038: no letter / voucher, no expense or ageing blocks
   const kinds = financeReady ? KINDS : KINDS.filter((k) => !FINANCE_KINDS.includes(k))
   const company = (own ?? []) as { id: string; kind: string; name: string; description: string | null }[]
@@ -68,6 +72,15 @@ export default async function NewStudioDocument({ searchParams }: { searchParams
 
       <section aria-labelledby="assistant" className="card space-y-3 p-4">
         <h2 id="assistant" className="font-display text-lg font-semibold text-fg">BusinessAI Assistant</h2>
+        {aiReady && (
+          <form action="/assistant" method="get" className="space-y-3 rounded-xl border border-blue-400/30 bg-blue-500/5 p-3">
+            <p className="text-sm text-muted">{tr('Redactar con BusinessAI: el asistente escribe el documento completo con los datos de la empresa que puedes ver, usa campos para nombres, fechas e importes y te propone el BORRADOR. Solo se crea cuando confirmas; nunca se emite ni se envía.',
+              'Write with BusinessAI: the assistant writes the whole document with the company data you can see, uses fields for names, dates and amounts and PROPOSES the DRAFT. It is created only when you confirm; it is never issued or sent.')}</p>
+            <label className="block text-sm"><span className="field-label">{tr('¿Qué documento necesitas?', 'What document do you need?')}</span>
+              <textarea name="ask" required minLength={5} maxLength={3800} rows={3} className="field" defaultValue={tr('Prepara en Document Studio un borrador de ', 'In Document Studio, prepare a draft of ')} /></label>
+            <SubmitButton className="w-full sm:w-auto">{tr('Redactar con BusinessAI', 'Write with BusinessAI')}</SubmitButton>
+          </form>
+        )}
         <p className="text-sm text-muted">{tr('Describe el documento. El asistente crea un BORRADOR con la plantilla adecuada y los datos autorizados de la empresa; no inventa datos (marca lo que falte) y nunca emite ni envía: tú lo revisas y confirmas.',
           'Describe the document. The assistant creates a DRAFT with the right template and the company data you are allowed to see; it invents nothing (missing data is marked) and never issues or sends: you review and confirm.')}</p>
         <form action={assistantDraft} className="space-y-3">
@@ -76,7 +89,7 @@ export default async function NewStudioDocument({ searchParams }: { searchParams
           <label className="block text-sm sm:w-72"><span className="field-label">{tr('Tipo (opcional: se deduce de la instrucción)', 'Kind (optional: inferred from the instruction)')}</span>
             <select name="kind" className="field" defaultValue=""><option value="">{tr('Automático', 'Automatic')}</option>{kinds.map((k) => <option key={k} value={k}>{kindLabel(k, locale)}</option>)}</select></label>
           <BindingFields tr={tr} options={options} />
-          <SubmitButton className="w-full sm:w-auto">{tr('Crear borrador con el asistente', 'Create a draft with the assistant')}</SubmitButton>
+          <SubmitButton className="w-full sm:w-auto">{aiReady ? tr('Crear borrador con la plantilla (sin AI)', 'Create a template draft (no AI)') : tr('Crear borrador con el asistente', 'Create a draft with the assistant')}</SubmitButton>
         </form>
       </section>
     </div>

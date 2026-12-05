@@ -114,6 +114,13 @@ export function startLlmDouble({ port, apiKey }) {
       if (/vencid|overdue|inventa|corrige|sobrecarga|lento/.test(q)) return respond(res, body, [tool('list_invoices', { status: 'overdue' })], 'tool_use')
       if (/negocio|business/.test(q)) return respond(res, body, [tool('get_business_overview', {})], 'tool_use')
       if (/busca clientes|find clients/.test(q)) return respond(res, body, [tool('search_clients', { query: q.split(/clientes|clients/)[1]?.trim() || '' })], 'tool_use')
+      // Studio hand-off ("Redactar con BusinessAI"): the model writes the document as sections with merge fields;
+      // one invented field ({{client.favorite_color}}) must never survive as a merge field
+      if (/redacta|write with/i.test(q)) return respond(res, body, [text(es ? 'Preparo la propuesta.' : 'Preparing the proposal.'),
+        tool('propose_studio_draft', { kind: 'letter', title: es ? 'Carta de bienvenida' : 'Welcome letter', instruction: es ? 'Carta de bienvenida al cliente' : 'Welcome letter to the client',
+          body: [{ type: 'heading', text: es ? 'Bienvenida' : 'Welcome' },
+            { type: 'paragraph', text: es ? 'Estimado/a {{client.name}}: le damos la **bienvenida** a {{company.name}}.' : 'Dear {{client.name}}: **welcome** to {{company.name}}.' },
+            { type: 'paragraph', text: es ? 'Su color preferido: {{client.favorite_color}}. Fecha: {{today}}.' : 'Favourite colour: {{client.favorite_color}}. Date: {{today}}.' }] })], 'tool_use')
       if (/carta|letter/.test(q)) return respond(res, body, [text(es ? 'Preparo la propuesta.' : 'Preparing the proposal.'),
         tool('propose_studio_draft', { kind: 'letter', title: es ? 'Carta de cobro' : 'Collection letter', instruction: es ? 'Le recordamos con cordialidad el saldo pendiente de su cuenta.' : 'A kind reminder about the open balance of your account.' })], 'tool_use')
       if (/registrar.*pago|record.*payment/.test(q)) return respond(res, body, [tool('prepare_operation', { operation: 'record_payment' })], 'tool_use')

@@ -26,7 +26,7 @@ import { KINDS, parseContent, parsePage, type Block, type Kind as StudioKind } f
 import { applyEdits, describeEdits, EditOps } from '@/lib/studio/edit-ops'
 import { blockText } from '@/lib/studio/diff'
 import { plainText } from '@/lib/studio/layout'
-import { assertDraftIsSafe, ruleAssistant } from '@/lib/studio/assistant'
+import { BODY_LIMITS, assertDraftIsSafe, mergeFieldList, ruleAssistant, sanitizeBody } from '@/lib/studio/assistant'
 import { calculate, centsToDecimal, minutesToHours, type FactStore, type Kind, type ToolOutput } from '@/lib/intelligence/facts'
 import type { Tier, ToolSpec } from '@/lib/intelligence/types'
 
@@ -497,16 +497,18 @@ const calc = def({
 
 const proposeDraft = def({
   name: 'propose_studio_draft',
-  description: 'PROPOSE creating a Document Studio DRAFT (letter, report, contract, certificate, quote layout…). Nothing is created until the user presses Confirm in the interface; tell the user to review and confirm it. The body is written from `instruction` (plain text, no amounts: amounts come from the business document). Optionally bind a client, a business document, an employee or a vendor by id (the database checks the user may read them). The draft is never issued or sent.',
+  description: `PROPOSE creating a Document Studio DRAFT (letter, report, contract, certificate, quote layout…). Nothing is created until the user presses Confirm in the interface; tell the user to review and confirm it. Write the document in \`body\`: its sections in order (type "heading" for a section title, "paragraph" for text; **bold** and __italic__ allowed), in the user's language, complete and ready to review. Never write names, dates, addresses or amounts you were not given: use merge fields, filled from the bound records when the draft is created (a missing one is marked and blocks issuing). Merge fields: ${mergeFieldList()}. Optional fields end in "?" ({{client.email?}}). Invoices, quotes, receipts and statements: no amounts in text, the template shows lines and totals. \`instruction\` is a one-line summary of what the user asked. Bind a client, a business document, an employee or a vendor by id so the merge fields have data (the database checks the user may read them). The draft is never issued or sent.`,
   schema: z.object({ kind: z.enum(KINDS as unknown as [StudioKind, ...StudioKind[]]), title: z.string().min(1).max(160), instruction: z.string().min(5).max(4000),
+    body: z.array(z.object({ type: z.enum(['heading', 'paragraph']), text: z.string().min(1).max(BODY_LIMITS.chars) }).strict()).max(BODY_LIMITS.sections).optional(),
     client_id: uuid.optional(), document_id: uuid.optional(), employee_id: uuid.optional(), vendor_id: uuid.optional() }).strict(),
   minTier: 'P2',
   allowed: (a) => a.perms['studio.edit'],
   async run(ctx, input) {
-    const draft = await ruleAssistant.draft({ instruction: input.instruction, kind: input.kind, locale: ctx.locale }, {})
+    const body = sanitizeBody(input.body)
+    const draft = await ruleAssistant.draft({ instruction: input.instruction, kind: input.kind, locale: ctx.locale, body }, {})
     const safe = assertDraftIsSafe(draft)
     if (!safe.ok) fail(safe.error === 'amounts_in_text' ? 'amounts_not_allowed_in_text' : 'invalid_content')
-    const payload = { kind: input.kind, title: input.title.replace(/[<>]/g, ''), instruction: input.instruction.replace(/[<>]/g, ''),
+    const payload = { kind: input.kind, title: input.title.replace(/[<>]/g, ''), instruction: input.instruction.replace(/[<>]/g, ''), ...(body.length ? { body } : {}),
       refs: { client: input.client_id ?? null, source_document: input.document_id ?? null, employee: input.employee_id ?? null, vendor: input.vendor_id ?? null } }
     const summary = `${ctx.locale === 'en' ? 'Create draft' : 'Crear borrador'}: ${payload.title}`.slice(0, 400)
     const { data, error } = await ctx.supabase.rpc('assistant_propose', { turn: ctx.turnId, act_kind: 'studio_draft', act_summary: summary, act_payload: payload })

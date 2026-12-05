@@ -12,7 +12,7 @@ import { Icon } from '@/components/ui/icon'
 
 export const dynamic = 'force-dynamic'
 
-export default async function AssistantPage({ searchParams }: { searchParams: Promise<{ c?: string; view?: string }> }) {
+export default async function AssistantPage({ searchParams }: { searchParams: Promise<{ c?: string; view?: string; ask?: string }> }) {
   const locale = await getLocale()
   const tr = translator(locale)
   const t = COPY[locale]
@@ -61,7 +61,8 @@ export default async function AssistantPage({ searchParams }: { searchParams: Pr
           {sp.c && !current
             ? <p className="p-6 text-sm text-slate-400">{t.notFound}</p>
             : <AssistantChat key={current?.conversation.id ?? 'new'} locale={locale} status={current?.conversation.archived_at ? { ...status, allowed: false, limitReason: 'archived' } : status}
-                initial={{ conversationId: current?.conversation.id ?? null, messages: current?.messages ?? [], actions: current?.actions ?? [] }} />}
+                initial={{ conversationId: current?.conversation.id ?? null, messages: current?.messages ?? [], actions: current?.actions ?? [] }}
+                initialText={!sp.c && typeof sp.ask === 'string' ? sp.ask.replace(/[<>]/g, '').slice(0, 4000) : undefined} />}
         </section>
       </div>
     </div>

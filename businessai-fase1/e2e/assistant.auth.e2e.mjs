@@ -255,6 +255,30 @@ try {
   const retried = (await json(await api('member@e2e.local', `/rest/v1/assistant_actions?select=status,attempts&id=eq.${stuck.id}`)))?.[0]
   check(retried?.status === 'executed' && retried.attempts === 2 && await count('studio_documents') === studioBefore + 2, 'B: A6 — the stuck action is retried (attempt 2) and creates exactly one draft', JSON.stringify(retried))
 
+  // Studio → "Redactar con BusinessAI": the request is handed to the central assistant (prefilled, NOT sent by itself);
+  // the model writes sections with merge fields; after Confirm the draft holds them on the system template
+  await open(BASE, m, '/studio/new')
+  const aiForm = m.locator('form[action="/assistant"]')
+  check(await aiForm.count() === 1, 'B: Studio offers "Redactar con BusinessAI" when the AI is configured')
+  const turnsBefore = await count('assistant_turns')
+  await aiForm.locator('textarea[name="ask"]').fill('Redacta en Document Studio una carta de bienvenida')
+  await aiForm.getByRole('button', { name: 'Redactar con BusinessAI' }).click()
+  await m.waitForURL(/\/assistant\?ask=/, { timeout: 15000 }).catch(() => {})
+  const handed = await m.locator('textarea[id^="assistant-input"]').first().inputValue().catch(() => '')
+  check(handed === 'Redacta en Document Studio una carta de bienvenida' && await count('assistant_turns') === turnsBefore, 'B: the request arrives prefilled in the assistant and is not sent by itself')
+  answer = await ask(m, 'Redacta en Document Studio una carta de bienvenida')
+  card = m.getByTestId('assistant-action').last()
+  check(await card.getAttribute('data-status') === 'proposed', 'B: the AI-written draft is PROPOSED first')
+  await card.getByRole('button', { name: 'Confirmar' }).click()
+  await m.waitForFunction(() => [...document.querySelectorAll('[data-testid="assistant-action"]')].at(-1)?.getAttribute('data-status') === 'executed', null, { timeout: 20000 }).catch(() => {})
+  const aiLink = await card.locator('a[href^="/studio/"]').getAttribute('href').catch(() => null)
+  const aiDoc = (await json(await api('member@e2e.local', `/rest/v1/studio_documents?select=status,origin,title,content&id=eq.${aiLink?.split('/')[2]}`)))?.[0]
+  const blocks = aiDoc?.content?.blocks ?? []
+  const texts = JSON.stringify(blocks)
+  check(aiDoc?.status === 'draft' && aiDoc?.origin === 'assistant' && blocks.some((b) => b.type === 'heading' && b.text === 'Bienvenida')
+    && texts.includes('{{client.name}}') && texts.includes('**bienvenida**') && !texts.includes('{{client.favorite_color}}') && texts.includes('client favorite color'),
+    'B: the draft holds the model\'s sections (heading, formatted paragraphs, real merge fields); an invented field is not kept as a field', texts.slice(0, 300))
+
   // privacy between users of the same company
   const ownerSeesMember = await json(await api('owner@e2e.local', `/rest/v1/assistant_messages?select=content&user_id=eq.${MEMBER_ID}`))
   check(Array.isArray(ownerSeesMember) && ownerSeesMember.length === 0, 'B: the owner cannot read a member\'s conversation')

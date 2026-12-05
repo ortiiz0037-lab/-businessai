@@ -123,10 +123,26 @@ Contrato en `src/lib/studio/assistant.ts`:
 - **Qué no hace:** emitir, enviar, archivar ni modificar documentos emitidos. Emitir exige que una persona confirme en el editor.
 - **Barrera de seguridad:** `assertDraftIsSafe` rechaza contenido no válido e **importes escritos** en facturas, cotizaciones, recibos y estados de cuenta, porque esos importes salen de los libros.
 
-Hoy funciona `ruleAssistant`, que es determinista y no necesita proveedor ni
-clave. Un asistente basado en un modelo de lenguaje debe implementar la misma
-interfaz y pasar las mismas comprobaciones. No se guardó ninguna clave ni se
-conectó ningún servicio externo.
+**Redacción con AI (modelo de lenguaje).** El modelo redacta a través del asistente
+central de BusinessAI, que ya aplica permisos, límites de uso, auditoría y confirmación:
+- En `/studio/new`, cuando la AI está configurada, aparece **«Redactar con BusinessAI»**.
+  Abre el asistente con la petición ya escrita; no se envía sola.
+- El modelo usa `propose_studio_draft` con `body`: las secciones del documento (títulos y
+  párrafos, con **negrita** y __cursiva__). Escribe nombres, fechas, direcciones e importes
+  solo como **campos** (`{{client.name}}`, `{{document.balance}}`…), que se rellenan con los
+  registros vinculados al crear el borrador.
+- La composición sigue siendo determinista (`ruleAssistant`): las secciones sustituyen el
+  párrafo vacío de la plantilla del sistema y se conservan sus bloques de datos (líneas,
+  totales…). `sanitizeBody` quita caracteres de marcado, limita tamaños (40 secciones,
+  2000 caracteres) y convierte en texto cualquier campo que no exista, para que un dato
+  inventado nunca parezca real. Después se aplica `assertDraftIsSafe`, que ahora también
+  revisa los títulos.
+- Nada se crea hasta que la persona pulsa **Confirmar**. Nunca se emite ni se envía.
+
+Sin AI configurada (o con el formulario «Crear borrador con la plantilla (sin AI)»),
+`ruleAssistant` conserva las palabras del usuario, como antes. Pruebas:
+`tests/studio-ai-draft.test.ts` y la sección «Studio → Redactar con BusinessAI» de
+`e2e/assistant.auth.e2e.mjs` (con el doble local del proveedor; sin llamadas pagadas).
 
 ## Pruebas
 
@@ -250,8 +266,9 @@ antes y después de cada acción de Studio.
   Storage de Supabase.** Se probaron con una emulación local que aplica las
   **políticas reales** de los buckets, con el logo, la firma, el sello y las
   imágenes del editor (ver `docs/STUDIO_AUDIT.md`).
-- **El asistente aún no usa un modelo de lenguaje.** La arquitectura y las
-  barreras están listas.
+- **La redacción con AI está conectada, pero no se ha probado con el proveedor real:**
+  falta la clave de Anthropic en Staging (`docs/AI_PROVIDER_SETUP.md`). Se probó con el
+  doble local del proveedor.
 - **El correo se prepara, no se envía** (no hay proveedor configurado).
 - **El editor es por bloques, no de texto enriquecido libre (WYSIWYG).** El formato
   por palabras se aplica con la barra sobre el texto seleccionado y se ve en la vista

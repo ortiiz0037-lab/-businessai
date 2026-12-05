@@ -14,13 +14,15 @@ import type { Locale } from '@/lib/i18n/app'
 import { studioErrorCode, type DocContent, type Kind } from '@/lib/studio/model'
 import { systemTemplate } from '@/lib/studio/templates'
 import { loadData, loadDoc } from '@/lib/studio/server'
-import { assertDraftIsSafe, ruleAssistant } from '@/lib/studio/assistant'
+import { assertDraftIsSafe, ruleAssistant, type BodySection } from '@/lib/studio/assistant'
 
 export type DraftRefs = { client: string | null; source_document: string | null; employee: string | null; vendor: string | null }
 export type DraftResult = { ok: true; id: string; missing: string[] } | { ok: false; error: string; id?: string }
 
 export async function createAssistantDraft(supabase: SupabaseClient, companyId: string, input: {
   instruction: string; kind?: Kind; title?: string; refs: DraftRefs; locale: Locale; today: string
+  /** sections written by the language model (sanitised again by the assistant contract) */
+  body?: BodySection[]
 }, resume: {
   /** a draft already created by an earlier attempt of the same action: fill it instead of creating another */
   docId?: string | null
@@ -51,7 +53,7 @@ export async function createAssistantDraft(supabase: SupabaseClient, companyId: 
   const doc = await loadDoc(supabase, companyId, row.id)
   if (!doc) return { ok: false, id: row.id, error: 'studio_not_found' }
   const { data: d } = await loadData(supabase, doc, input.today)
-  const draft = await ruleAssistant.draft({ instruction, kind: first.kind, locale: input.locale }, d)
+  const draft = await ruleAssistant.draft({ instruction, kind: first.kind, locale: input.locale, body: input.body }, d)
   const safe = assertDraftIsSafe(draft)
   if (!safe.ok) return { ok: false, id: row.id, error: safe.error === 'amounts_in_text' ? 'assistant_amounts' : 'studio_content_invalid' }
   const page = systemTemplate(draft.templateKey, input.locale)?.page ?? {}
