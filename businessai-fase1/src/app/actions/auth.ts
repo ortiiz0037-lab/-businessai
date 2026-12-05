@@ -2,6 +2,7 @@
 import { cookies, headers } from 'next/headers'
 import { getLocale } from '@/lib/i18n/server'
 import { resolveAppOrigin } from '@/lib/app-origin'
+import { resetOutcome, resetText, signInOutcome, signInText } from '@/lib/auth-errors'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { SELECTED_PLAN_COOKIE, isPlanKey } from '@/lib/billing/catalog'
@@ -44,7 +45,12 @@ export async function signIn(_: FormState, formData: FormData): Promise<FormStat
   if (!parsed.success) return { fieldErrors: fieldErrors(parsed.error, locale) }
   const supabase = await createClient()
   const { error } = await supabase.auth.signInWithPassword(parsed.data)
-  if (error) return { error: locale === 'en' ? 'Wrong email or password.' : 'Correo o contraseña incorrectos.' }
+  if (error) {
+    const outcome = signInOutcome(error)
+    // status and code only (no email): e.g. a rejected API key, an Auth outage
+    if (outcome === 'unavailable') console.error('SIGN_IN_ERROR', { status: error.status, code: error.code })
+    return { error: signInText(outcome, locale === 'en') }
+  }
   redirect(safeNext(formData.get('next')))
 }
 
@@ -80,9 +86,11 @@ export async function requestPasswordReset(_: FormState, formData: FormData): Pr
   const { error } = await supabase.auth.resetPasswordForEmail(parsed.data.email, {
     redirectTo: `${origin}/auth/confirm?next=/reset-password`,
   })
-  if (error && error.status !== 429) console.error('PASSWORD_RESET_REQUEST_ERROR', { status: error.status, code: error.code })
-  if (error?.status === 429) return { error: en ? 'Too many attempts. Wait a few minutes and try again.' : 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.' }
-  return { message: en ? 'If an account exists for that email, we sent you a link to create a new password.' : 'Si existe una cuenta con ese correo, te enviamos un enlace para crear una nueva contraseña.' }
+  // Success only when Auth ACCEPTED the request (it answers the same with or without an account): a rejected key,
+  // an Auth or SMTP failure must not read "we sent you a link".
+  const outcome = resetOutcome(error)
+  if (error && outcome === 'failed') console.error('PASSWORD_RESET_REQUEST_ERROR', { status: error.status, code: error.code })
+  return resetText(outcome, en)
 }
 
 /** Sets a new password for the user who opened the reset link (session required). */

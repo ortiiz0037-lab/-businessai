@@ -12,7 +12,9 @@ const PUBLIC_EXACT = ['/', '/manifest.webmanifest']
 const MACHINE_ROUTES = ['/api/stripe/webhook', '/api/banking/webhooks/plaid',
   // POS (0044): provider webhooks (each verifies its provider's signature), the local bridge (bearer token)
   // and the recovery job (POS_CRON_SECRET); they write only through the server-signed functions
-  '/api/pos/webhooks/square', '/api/pos/webhooks/clover', '/api/pos/webhooks/shopify', '/api/pos/webhooks/lightspeed_x', '/api/pos/bridge', '/api/pos/recover']
+  '/api/pos/webhooks/square', '/api/pos/webhooks/clover', '/api/pos/webhooks/shopify', '/api/pos/webhooks/lightspeed_x', '/api/pos/bridge', '/api/pos/recover',
+  // read-only Auth configuration health (no secrets, no personal data): checked by staging-preview-auth.yml
+  '/api/health/auth']
 
 // `?lang=es|en` on any page (e.g. coming from the public site) is remembered
 // for the app in the same cookie the language selector writes.

@@ -1,0 +1,41 @@
+name: Staging Preview Auth check (read-only)
+
+# label `staging:preview-auth-check` → READ-ONLY: asks the STAGING Preview itself (GET /api/health/auth and /login,
+# through Vercel Deployment Protection with the existing VERCEL_AUTOMATION_BYPASS_SECRET) which Supabase project its
+# sign-in uses, whether Supabase Auth accepts its publishable key and where emailed links come back to.
+# Waits until the Preview serves this pull request's head commit. Sends no email, signs nobody in, writes nothing;
+# prints no secret and no personal data. Never Production. See scripts/staging/preview-auth-check.mjs.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event.label.name == 'staging:preview-auth-check' && github.event.pull_request.head.repo.full_name == github.repository
+    concurrency: staging-preview-auth
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: businessai-fase1
+    env:
+      PINNED_STAGING_REF: wbfpvxptoujgvflljasc
+      STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+      STAGING_URL: ${{ vars.STAGING_URL }}
+      EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Preview sign-in configuration (read-only)
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          [ "$STAGING_PROJECT_REF" = "$PINNED_STAGING_REF" ] || { echo "ERROR: not the pinned staging project"; exit 1; }
+          [ -n "$VERCEL_AUTOMATION_BYPASS_SECRET" ] || { echo "ERROR: secret VERCEL_AUTOMATION_BYPASS_SECRET missing"; exit 1; }
+          node scripts/staging/preview-auth-check.mjs
