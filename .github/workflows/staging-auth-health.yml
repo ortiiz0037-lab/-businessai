@@ -1,0 +1,57 @@
+name: Staging Auth email health (weekly, read-only)
+
+# Catches what silently stops sign-up confirmation and password-recovery emails in STAGING, before a person does:
+#   · the Resend key no longer logs in to smtp.resend.com (no email is sent: EHLO, AUTH, QUIT);
+#   · the sender domain's DKIM / bounce MX / SPF records are gone;
+#   · Staging Auth no longer sends through Resend, or its Site URL / token_hash templates changed;
+#   · a Supabase or Resend credential expires within 30 days (dates from repository variables, never the secrets).
+# READ-ONLY: only STAGING_SUPABASE_CONFIG_READ_TOKEN (permission auth_config_read on the Staging project) is used; the
+# write token is never exposed here. Nothing is written anywhere. See docs/SUPABASE_CREDENTIALS.md.
+# Scheduled workflows run from the default branch: this one starts on its own once it is merged.
+
+on:
+  schedule:
+    - cron: '17 13 * * 1'   # Mondays 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    concurrency: staging-auth-health
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: businessai-fase1
+    env:
+      PINNED_STAGING_REF: wbfpvxptoujgvflljasc
+      STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+      PRODUCTION_PROJECT_REF: ${{ vars.PRODUCTION_PROJECT_REF }}
+      EXPECTED_SITE_URL: https://staging.mybusinessai.site
+      SENDER_DOMAIN: ${{ vars.STAGING_EMAIL_DOMAIN || 'mail.mybusinessai.site' }}
+      SENDER_NAME: BusinessAI (Staging)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Credential expiry (dates only, from repository variables)
+        env:
+          READ_EXPIRES: ${{ vars.STAGING_SUPABASE_CONFIG_READ_TOKEN_EXPIRES }}
+          WRITE_EXPIRES: ${{ vars.STAGING_SUPABASE_CONFIG_WRITE_TOKEN_EXPIRES }}
+          RESEND_EXPIRES: ${{ vars.STAGING_RESEND_SMTP_KEY_EXPIRES }}
+        run: node scripts/staging/credential-expiry.mjs
+      - name: Resend key, DNS and Staging SMTP (read-only)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.STAGING_SUPABASE_CONFIG_READ_TOKEN }}
+          RESEND_SMTP_KEY: ${{ secrets.STAGING_RESEND_SMTP_KEY }}
+        run: |
+          [ "$STAGING_PROJECT_REF" = "$PINNED_STAGING_REF" ] || { echo "ERROR: not the pinned staging project"; exit 1; }
+          node scripts/staging/auth-smtp.mjs --check
+      - name: Site URL and token_hash templates (read-only)
+        if: always()
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.STAGING_SUPABASE_CONFIG_READ_TOKEN }}
+        run: node scripts/staging/auth-templates.mjs --check
