@@ -3,7 +3,8 @@
 ## Asistente global · Fase 1: registro central de módulos y acciones (prevalece sobre el texto de abajo)
 
 Arquitectura aprobada por el propietario como base definitiva del asistente global (texto y voz, todos
-los módulos; Studio es una herramienta más del mismo motor). Estado: **Fase 1 en local, sin commit**.
+los módulos; Studio es una herramienta más del mismo motor). Estado: **Fase 1 en el PR (commit 55050ff);
+Fase 2 en local, sin commit**.
 
 **Niveles** (aprobados):
 
@@ -22,7 +23,7 @@ los módulos; Studio es una herramienta más del mismo motor). Estado: **Fase 1 
 |---|---|
 | `src/lib/assistant/kit.ts` | Base común de las herramientas: permisos, contexto, `def`, ayudantes de datos tipados. |
 | `src/lib/assistant/modules/<módulo>.ts` | Herramientas de cada módulo (dashboard, clients, sales, payables, finance, workforce, crm, catalog, branches, studio, core) y sus **acciones confirmadas**. |
-| `src/lib/assistant/tools.ts` | Fachada: reúne las 29 herramientas en un orden FIJO (parte del prompt y de su caché) y todas las acciones en `ACTIONS`. |
+| `src/lib/assistant/tools.ts` | Fachada: reúne las herramientas (29 en la Fase 1, 39 con la Fase 2) en un orden FIJO (parte del prompt y de su caché) y todas las acciones en `ACTIONS`. |
 | `src/lib/assistant/actions.ts` | Contrato de una acción (`defineAction`: tipo, módulo, nivel, permisos, payload zod, `execute`) y el ejecutor genérico `runAction`. |
 | `src/lib/assistant/service.ts` | Reclama la acción con la firma del servidor, ejecuta la registrada para su tipo, guarda el progreso firmado y la completa. Mismos códigos de error que antes (`unknown_kind`, `invalid_payload`, …). |
 | `supabase/drafts/0046_assistant_action_kinds.sql` | **Borrador LOCAL** (fuera de `supabase/migrations/`: ningún script de Staging o Production lo ve). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/drafts/0046_rollback.sql`. |
@@ -36,6 +37,53 @@ estricto y oferta para 40 combinaciones de permisos); `tests/assistant-actions.t
 asistente ampliados a `kit.ts`, `actions.ts` y `modules/`; SQL `128_assistant_action_kinds` y escenario 54
 del arnés local (aplicar / reaplicar 0046, suites del asistente y de la plataforma con 0046, rollback
 idéntico a 0045 y rechazo del rollback si ya hay acciones de tipos posteriores).
+
+## Asistente global · Fase 2: herramientas de lectura de seis módulos
+
+Solo lectura (nivel 0). Ninguna herramienta nueva escribe; no hay acciones ni migraciones nuevas: cada
+cifra sale de la **misma función de base de datos que usa la pantalla del módulo** (0010–0044, ya en el
+esquema), con los permisos y el alcance por sucursal del usuario. El modelo nunca elige empresa ni usuario:
+los esquemas son estrictos y la empresa / el usuario vienen de la sesión.
+
+| Módulo | Herramienta | Nivel del router | Se ofrece con | Fuente |
+|---|---|---|---|---|
+| Inventario | `get_inventory_status` | P2 | `inventory.view` (valor del stock solo con `inventory.approve`) | `inventory_levels` + `inventory_replenishment_data` (todas las páginas), regla `suggest()` de /inventory/replenishment |
+| Inventario | `list_stock_levels` | P1 | `inventory.view` | `inventory_levels` |
+| Punto de venta | `get_pos_sales_report` | P2 | `pos.view` | `pos_report` (pantalla /pos/reports), máx. 400 días |
+| Punto de venta | `list_pos_shifts` | P1 | `pos.view` | `pos_shifts` bajo RLS (sucursales del usuario) |
+| Contabilidad | `get_balance_sheet` | P2 | `accounting.view` | `fs_balance_sheet` + `balanceTotals` (pantalla del balance general) |
+| Contabilidad | `get_trial_balance` | P2 | `accounting.view` | `ledger_trial_balance` (todas las páginas) + `accounting_periods` |
+| Nómina | `list_payroll_runs`, `get_payroll_run` | P2 | `payroll.view` **y** la función `payroll` del plan | `payroll_runs` / `payroll_lines` (totales guardados al preparar la nómina) |
+| Equipo | `list_team_members` | P1 | `members.view` (invitaciones solo con `members.invite`) | `company_members` + `invitations` |
+| Suscripción | `get_subscription_status` | P1 | `billing.view` | `company_billing_state`, `company_usage`, `company_feature` |
+
+Cambios comunes: siete claves nuevas en `PERMISSION_KEYS` (`inventory.view`, `inventory.approve`,
+`pos.view`, `payroll.view`, `members.view`, `members.invite`, `billing.view`); `Access.features.payroll`
+(de `company_feature`); tipo de dato `quantity` (cantidades con hasta 3 decimales) en la verificación de
+cifras; el router reconoce inventario, punto de venta, turnos, balance general / balanza (P2) y equipo,
+usuarios, invitaciones y suscripción (P1); /inventory y /pos son áreas de pantalla. Las 10 herramientas
+se añaden al final del registro: las 29 anteriores siguen idénticas byte a byte (caché del prompt).
+
+Valor del inventario (definición oficial, decisión del propietario): Σ max(0, existencia) × costo
+promedio, la de /inventory/reports. Las existencias negativas **no se restan**: se muestran aparte como
+anomalía que requiere atención (posiciones, unidades y su importe a costo promedio, este último solo con
+`inventory.approve`). Una sola función, `src/lib/inventory/valuation.ts` (`inventoryValuation`, aritmética
+exacta en bigint y un único redondeo al centavo), la usan /inventory, /inventory/reports y
+`get_inventory_status`; el aviso de las pantallas es `src/components/inventory/valuation.tsx`. Antes,
+/inventory restaba las posiciones negativas y mostraba un valor distinto.
+
+Resultados parciales: una búsqueda de `list_stock_levels` considera como máximo 100 productos (por código);
+si coinciden más, la respuesta lleva `search_partial`, cuántos coinciden y cuántos se consideraron, y no
+se marca como completa. `list_team_members` lista como máximo 50 personas y 50 invitaciones, pero los
+totales son exactos (conteo de la base de datos) y, si hay más, la respuesta se marca como parcial.
+
+Pruebas de la Fase 2: `tests/assistant-phase2.test.ts` (oferta por permiso y plan, esquemas estrictos,
+cifras por módulo, lecturas truncadas que fallan, errores que nunca se convierten en ceros, ninguna
+escritura y todas las consultas filtradas por la empresa de la sesión); SQL `129_assistant_reads` y
+escenario 55 del arnés local (dueño, miembro de San Juan, miembro solo de Ponce, otra empresa y sin
+sesión, por módulo); E2E `e2e/assistant-reads.auth.e2e.mjs` (`npm run test:e2e:assistant-reads`): cada
+cifra de la respuesta verificada y igual a la función del módulo, permisos, aislamiento, inglés y ninguna
+fila modificada.
 
 ## S9. Verificación de la plataforma (prevalece sobre el texto de abajo)
 

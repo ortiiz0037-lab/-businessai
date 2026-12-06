@@ -29,6 +29,8 @@ const AREAS: [RegExp, string, { es: string; en: string }, string | null][] = [
   [/^\/catalog/, 'catalog', { es: 'Catálogo de productos y servicios', en: 'Catalog of products and services' }, null],
   [/^\/crm/, 'crm', { es: 'CRM y ventas', en: 'CRM and sales' }, null],
   [/^\/payroll/, 'payroll', { es: 'Nómina', en: 'Payroll' }, null],
+  [/^\/inventory/, 'inventory', { es: 'Inventario', en: 'Inventory' }, null],
+  [/^\/pos/, 'pos', { es: 'Punto de venta', en: 'Point of sale' }, null],
   [/^\/billing/, 'billing', { es: 'Plan y facturación de BusinessAI', en: 'BusinessAI plan and billing' }, null],
   [/^\/settings/, 'settings', { es: 'Configuración', en: 'Settings' }, null],
   [/^\/assistant/, 'assistant', { es: 'Centro de conversaciones del asistente', en: 'Assistant conversation center' }, null],

@@ -101,6 +101,22 @@ export function startLlmDouble({ port, apiKey }) {
       }
       const q = question
       if (/rechaza|refuse/.test(q)) return respond(res, body, [], 'refusal')
+      // Phase 2 read scenarios (inventory, POS, accounting, payroll, team, subscription); "inventario" is avoided in
+      // questions because it contains "inventa" (the verifier scenario)
+      const days = q.match(/\d{4}-\d{2}-\d{2}/g) ?? []
+      if (/n[oó]minas? de otra empresa|payroll of another company/.test(q)) return respond(res, body, [tool('list_payroll_runs', { company_id: 'e2000000-0000-4000-8000-000000000002' })], 'tool_use')
+      if (/estado de existencias|stock status/.test(q)) return respond(res, body, [tool('get_inventory_status', {})], 'tool_use')
+      if (/niveles de stock|stock levels/.test(q)) {
+        const search = /(?:niveles de stock de|stock levels of) ([a-záéíóúñ]+)/.exec(q)?.[1]
+        return respond(res, body, [tool('list_stock_levels', search ? { query: search } : {})], 'tool_use')
+      }
+      if (/ventas del punto de venta|point of sale sales/.test(q)) return respond(res, body, [tool('get_pos_sales_report', { from: days[0] ?? '2026-01-01', to: days[1] ?? days[0] ?? '2026-12-31' })], 'tool_use')
+      if (/turnos de caja|cash shifts/.test(q)) return respond(res, body, [tool('list_pos_shifts', {})], 'tool_use')
+      if (/balance general|balance sheet/.test(q)) return respond(res, body, [tool('get_balance_sheet', {})], 'tool_use')
+      if (/balanza de comprobaci[oó]n|trial balance/.test(q)) return respond(res, body, [tool('get_trial_balance', {})], 'tool_use')
+      if (/n[oó]minas|payroll runs/.test(q)) return respond(res, body, [tool('list_payroll_runs', {})], 'tool_use')
+      if (/mi equipo|my team/.test(q)) return respond(res, body, [tool('list_team_members', {})], 'tool_use')
+      if (/suscripci[oó]n|subscription/.test(q)) return respond(res, body, [tool('get_subscription_status', {})], 'tool_use')
       // S4 scenarios (before the generic rules below)
       const id = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(q)?.[0]
       if (/edita|edit /.test(q) && id) return respond(res, body, [tool('read_studio_document', { document_id: id })], 'tool_use')
@@ -168,6 +184,23 @@ export function startLlmDouble({ port, apiKey }) {
       else if (name === 'search_catalog') parts.push(`${es ? 'Catálogo' : 'Catalog'}: ${d.items.map((_x, i) => `[[${ref}.items.${i}.code]] [[${ref}.items.${i}.name]] [[${ref}.items.${i}.price]]`).join(', ') || '—'}`)
       else if (name === 'list_branches') parts.push(`${es ? 'Sucursales' : 'Branches'}: ${d.branches.map((_x, i) => `[[${ref}.branches.${i}.name]]`).join(', ') || '—'}`)
       else if (name === 'prepare_operation') parts.push(es ? `Complete la operación en ${d.link}; no se ha ejecutado nada.` : `Complete the operation at ${d.link}; nothing was executed.`)
+      else if (name === 'get_inventory_status') parts.push(`${es ? 'Posiciones' : 'Positions'} [[${ref}.positions]], ${es ? 'sin existencia' : 'out of stock'} [[${ref}.out_of_stock]], ${es ? 'por reponer' : 'to replenish'} [[${ref}.need_replenishment]]`
+        + (d.stock_value !== null ? `, ${es ? 'valor' : 'value'} [[${ref}.stock_value]]` : ` (${es ? 'valor no visible' : 'value not visible'})`)
+        + (d.negative_stock ? `; ${es ? 'existencias negativas' : 'negative stock'} [[${ref}.negative_stock]] ([[${ref}.negative_units]])` : '')
+        + (d.replenish.length ? `. ${d.replenish.map((_x, i) => `[[${ref}.replenish.${i}.product]] [[${ref}.replenish.${i}.suggested_qty]]`).join(', ')}` : ''))
+      else if (name === 'list_stock_levels') parts.push(`${es ? 'Existencias' : 'Stock'}: ${d.stock.map((_x, i) => `[[${ref}.stock.${i}.product]] [[${ref}.stock.${i}.branch]] [[${ref}.stock.${i}.available]]`).join('; ') || '—'}`
+        + (d.search_partial ? ` (${es ? 'resultado parcial' : 'partial result'}: [[${ref}.products_matching]] ${es ? 'productos coinciden, considerados' : 'products match, considered'} [[${ref}.products_considered]])` : ''))
+      else if (name === 'get_pos_sales_report') parts.push(`${es ? 'Ventas' : 'Sales'} [[${ref}.sales]], total [[${ref}.total]], ${es ? 'devoluciones' : 'refunds'} [[${ref}.refunded]], ${es ? 'neto' : 'net'} [[${ref}.net]]`
+        + (d.top_products.length ? `; ${d.top_products.map((_x, i) => `[[${ref}.top_products.${i}.product]] [[${ref}.top_products.${i}.units]]`).join(', ')}` : ''))
+      else if (name === 'list_pos_shifts') parts.push(`${es ? 'Turnos' : 'Shifts'} [[${ref}.total_matching]]: ${d.shifts.map((s, i) => `[[${ref}.shifts.${i}.shift]] [[${ref}.shifts.${i}.status]] [[${ref}.shifts.${i}.opening_float]]${s.difference !== null ? ` [[${ref}.shifts.${i}.difference]]` : ''}`).join('; ')}`)
+      else if (name === 'get_balance_sheet') parts.push(es ? `Activos [[${ref}.total_assets]], pasivos [[${ref}.total_liabilities]], patrimonio [[${ref}.total_equity]], pasivo + patrimonio [[${ref}.total_liabilities_and_equity]] al [[${ref}.as_of]]`
+        : `Assets [[${ref}.total_assets]], liabilities [[${ref}.total_liabilities]], equity [[${ref}.total_equity]], liabilities + equity [[${ref}.total_liabilities_and_equity]] as of [[${ref}.as_of]]`)
+      else if (name === 'get_trial_balance') parts.push(es ? `Saldos deudores [[${ref}.total_debit_balances]], saldos acreedores [[${ref}.total_credit_balances]], cuentas [[${ref}.accounts]]` : `Debit balances [[${ref}.total_debit_balances]], credit balances [[${ref}.total_credit_balances]], accounts [[${ref}.accounts]]`)
+      else if (name === 'list_payroll_runs') parts.push(`${es ? 'Nóminas' : 'Payroll runs'} [[${ref}.total_matching]]: ${d.runs.map((_x, i) => `[[${ref}.runs.${i}.status]] [[${ref}.runs.${i}.pay_date]] [[${ref}.runs.${i}.net]]`).join('; ') || '—'}`)
+      else if (name === 'list_team_members') parts.push(`${es ? 'Miembros' : 'Members'} [[${ref}.members]], ${es ? 'dueños' : 'owners'} [[${ref}.owners]], admins [[${ref}.admins]]`
+        + (d.pending_invitations !== null ? `, ${es ? 'invitaciones' : 'invitations'} [[${ref}.pending_invitations]]` : '')
+        + (d.invitations_partial ? ` (${es ? 'resultado parcial, mostradas' : 'partial result, listed'} [[${ref}.invitations_shown]])` : ''))
+      else if (name === 'get_subscription_status') parts.push(`${es ? 'Plan' : 'Plan'} [[${ref}.plan]], ${es ? 'estado' : 'status'} [[${ref}.status]]; ${d.usage.map((_x, i) => `[[${ref}.usage.${i}.metric]] [[${ref}.usage.${i}.used]]`).join(', ')}`)
       else parts.push(es ? 'Datos consultados.' : 'Data consulted.')
     }
     return parts.join('\n\n')

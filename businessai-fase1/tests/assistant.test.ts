@@ -26,7 +26,7 @@ import { anthropicError, fromAnthropicContent, stopFrom, toAnthropicMessages } f
 const KEY = Buffer.alloc(32, 7).toString('base64')
 const allPerms = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])) as Access['perms']
 const noPerms = Object.fromEntries(PERMISSION_KEYS.map((k) => [k, false])) as Access['perms']
-const OWNER: Access = { perms: allPerms, workforce: { manages: true, supervisedDepartments: [] }, features: { employees: true, timeClock: true } }
+const OWNER: Access = { perms: allPerms, workforce: { manages: true, supervisedDepartments: [] }, features: { employees: true, timeClock: true, payroll: true } }
 // a member: clients, documents, payments and studio, but no receivables / payables / accounting / workforce
 const MEMBER: Access = { perms: { ...noPerms, 'clients.view': true, 'clients.create': true, 'documents.view': true, 'documents.create': true, 'documents.edit': true, 'payments.view': true, 'payments.record': true, 'studio.view': true, 'studio.edit': true },
   workforce: { manages: false, supervisedDepartments: [] }, features: { employees: true, timeClock: true } }

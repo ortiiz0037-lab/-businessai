@@ -60,6 +60,9 @@ conteos bloquean su fila al cambiar de estado.
   que necesitan aprobación.
 - **Informes**: valor por promedio y por FIFO (informativo), movimientos por tipo y periodo con su
   costo, diferencias de conteos aprobados, consistencia con el libro y exportación CSV.
+- **Valor oficial del inventario** (decisión del propietario): Σ max(0, existencia) × costo promedio.
+  Las existencias negativas no se restan; se muestran aparte como anomalía que requiere atención. La
+  misma función (`src/lib/inventory/valuation.ts`) la usan /inventory, /inventory/reports y el asistente.
 - **Ajustes**: método de valoración destacado, existencias negativas (no recomendado), ubicaciones.
 
 ## 3. Permisos y seguridad

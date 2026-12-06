@@ -12,9 +12,11 @@ import type { Tier } from '@/lib/intelligence/types'
 
 export const PERMISSION_KEYS = ['clients.view', 'clients.create', 'documents.view', 'documents.create', 'documents.edit', 'payments.view', 'payments.record',
   'receivables.view', 'payables.view', 'payables.create', 'accounting.view', 'bank.view', 'studio.view', 'studio.edit', 'studio.issue',
-  'crm.view', 'crm.manage', 'catalog.view', 'catalog.manage', 'payables.pay'] as const
+  'crm.view', 'crm.manage', 'catalog.view', 'catalog.manage', 'payables.pay',
+  // Phase 2 (read tools): inventory, POS, payroll, team, subscription
+  'inventory.view', 'inventory.approve', 'pos.view', 'payroll.view', 'members.view', 'members.invite', 'billing.view'] as const
 export type PermissionKey = (typeof PERMISSION_KEYS)[number]
-export type Access = { perms: Record<PermissionKey, boolean>; workforce: { manages: boolean; supervisedDepartments: string[]; directReports?: number }; features: { employees: boolean; timeClock: boolean } }
+export type Access = { perms: Record<PermissionKey, boolean>; workforce: { manages: boolean; supervisedDepartments: string[]; directReports?: number }; features: { employees: boolean; timeClock: boolean; payroll?: boolean } }
 /** Manages the workforce or supervises someone (a department or direct reports, 0033). */
 export const supervises = (a: Access) => a.workforce.manages || a.workforce.supervisedDepartments.length > 0 || (a.workforce.directReports ?? 0) > 0
 
@@ -34,17 +36,20 @@ export const def = <S extends z.ZodObject>(d: { name: string; description: strin
 
 /** The caller's permissions, plan features and workforce scope in ONE call (0030 assistant_access). */
 export async function loadAccess(supabase: SupabaseClient, companyId: string, userId?: string): Promise<Access> {
-  const [{ data, error }, direct] = await Promise.all([
+  const [{ data, error }, direct, payrollFeature] = await Promise.all([
     supabase.rpc('assistant_access', { target: companyId, keys: [...PERMISSION_KEYS] }),
     // direct reports (0033): RLS returns only employees this user may see
     userId ? supabase.from('employees').select('id', { count: 'exact', head: true }).eq('company_id', companyId).eq('supervisor_user_id', userId) : Promise.resolve({ count: 0, error: null }),
+    // payroll is a plan feature (0017 / 0034): the same answer the payroll screen uses
+    supabase.rpc('company_feature', { target: companyId, feature: 'payroll' }),
   ])
   const j = (error ? null : data) as { perms?: Record<string, boolean>; features?: { employees?: boolean; time_clock?: boolean }; workforce?: { manages?: boolean; supervised?: string[] } } | null
   return {
     perms: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, j?.perms?.[k] === true])) as Access['perms'],
     workforce: { manages: j?.workforce?.manages === true, supervisedDepartments: Array.isArray(j?.workforce?.supervised) ? j!.workforce!.supervised! : [],
       directReports: direct.error ? 0 : direct.count ?? 0 },
-    features: { employees: j?.features?.employees === true, timeClock: j?.features?.time_clock === true },
+    features: { employees: j?.features?.employees === true, timeClock: j?.features?.time_clock === true,
+      payroll: !payrollFeature.error && ((Array.isArray(payrollFeature.data) ? payrollFeature.data[0] : payrollFeature.data) as { available?: boolean } | null)?.available === true },
   }
 }
 
@@ -69,6 +74,12 @@ export const PR = '-04:00'
 export class ToolError extends Error { constructor(readonly code: string) { super(code) } }
 export function fail(code: string): never { throw new ToolError(code) }
 export const dbFail = (error: { code?: string; message?: string } | null) => { if (error) fail(/FORBIDDEN|permission denied/i.test(error.message ?? '') ? 'forbidden' : 'data_unavailable') }
+/** A stock quantity (numeric in SQL) as an exact decimal string with at most 3 decimals ('quantity' kind). */
+export const qty = (v: number | string | null | undefined) => {
+  const n = Number(v ?? 0)
+  if (!Number.isFinite(n)) return '0'
+  return (Math.round(n * 1000) / 1000).toFixed(3).replace(/\.?0+$/, '') || '0'
+}
 export const term = (s: string | undefined) => (s ?? '').replace(/[%_,()\\*.:]/g, ' ').trim()
 export const out = (data: Record<string, unknown>, kinds: Record<string, Kind>, meta: ToolOutput['meta']): ToolOutput => ({ data, kinds, meta })
 

@@ -4,6 +4,8 @@ import { StateChip } from '@/components/bank-nav'
 import { InventoryNav, NoInventoryAccess } from '@/components/inventory/nav'
 import { inventoryPage, myBranches, productLabel, trackedProducts } from '@/lib/inventory/page'
 import { MOVEMENT_KINDS, movementKind, qtyText } from '@/lib/inventory/labels'
+import { inventoryValuation } from '@/lib/inventory/valuation'
+import { NegativeStockNotice } from '@/components/inventory/valuation'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,7 +30,8 @@ export default async function InventoryReports({ searchParams }: { searchParams:
     supabase.from('inventory_count_lines').select('item_id, variant_key, difference_qty, inventory_counts!inner(number, status, branch_id, approved_at)').eq('company_id', companyId).neq('difference_qty', 0).eq('inventory_counts.status', 'approved').limit(200),
   ])
   const levels = (lv ?? []) as { branch_id: string; item_id: string; variant_key: string; on_hand: number; avg_cost_cents: number | null }[]
-  const avgValue = levels.reduce((s, l) => s + Math.max(0, Number(l.on_hand)) * Number(l.avg_cost_cents ?? 0), 0)
+  // official value: positive stock only; negative positions are an anomaly shown apart (src/lib/inventory/valuation.ts)
+  const valuation = inventoryValuation(levels)
   const fifoValue = ((layers ?? []) as { qty_remaining: number; unit_cost_cents: number }[]).reduce((s, l) => s + Number(l.qty_remaining) * Number(l.unit_cost_cents), 0)
   const byKind = new Map<string, { qty: number; avg: number; fifo: number; n: number }>()
   for (const m of (mv ?? []) as { kind: string; quantity: number; fifo_cost_cents: number | null; avg_cost_cents: number | null }[]) {
@@ -46,11 +49,12 @@ export default async function InventoryReports({ searchParams }: { searchParams:
         actions={<a href={`/inventory/export?from=${from}&to=${to}`} download className="btn-secondary">{tr('Exportar movimientos (CSV)', 'Export movements (CSV)')}</a>} />
       <InventoryNav tr={tr} current="/inventory/reports" />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {access.approve && <StatCard icon="wallet" label={tr('Valor (promedio ponderado)', 'Value (weighted average)')} value={money(avgValue)} hint={method === 'average' ? tr('Método de la empresa', 'Company method') : undefined} />}
+        {access.approve && <StatCard icon="wallet" label={tr('Valor (promedio ponderado)', 'Value (weighted average)')} value={<span data-testid="inventory-value">{money(String(valuation.valueCents ?? 0n))}</span>} hint={method === 'average' ? tr('Método de la empresa', 'Company method') : undefined} />}
         {access.approve && <StatCard icon="wallet" label={tr('Valor (FIFO)', 'Value (FIFO)')} value={money(fifoValue)} hint={method === 'fifo' ? tr('Método de la empresa', 'Company method') : undefined} />}
         <StatCard icon="check" tone={problems.length ? 'warning' : 'success'} label={tr('Consistencia con el registro', 'Consistency with the ledger')} value={problems.length ? String(problems.length) : 'OK'} hint={tr('Existencias = suma de movimientos', 'Stock = sum of movements')} />
         <StatCard icon="archive" label={tr('Movimientos en el periodo', 'Movements in the period')} value={String(((mv ?? []) as unknown[]).length)} />
       </div>
+      <NegativeStockNotice v={access.approve ? valuation : { ...valuation, negativeValueCents: null }} tr={tr} money={money} />
       {access.approve && <p className="text-xs text-muted" data-testid="valuation-note">{tr('Valoración informativa: no se contabiliza en el libro mayor. Las compras siguen registrándose como gasto en Gastos; el inventario perpetuo contable requiere una decisión del propietario (ver docs/INVENTORY.md).',
         'Informational valuation: it is not posted to the ledger. Purchases are still recorded as expenses in Expenses; perpetual inventory accounting needs an owner decision (see docs/INVENTORY.md).')}</p>}
       <form method="get" className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-end">

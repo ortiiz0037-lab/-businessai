@@ -1474,6 +1474,12 @@ if psqlq -d l54a -f "$DRAFTS/0046_rollback.sql" >"$WORK/l54a.out" 2>&1; then che
   grep -q "BA0046 rollback" "$WORK/l54a.out" && check refused refused "0046 rollback refuses while an action of a kind registered after 0046 exists (nothing changed)"; fi
 check "$(count l54a "select count(*) from public.assistant_action_kinds")" 8 "… and the registry is still there"
 
+echo "== Scenario 55: global assistant Phase 2 — the reads of the new tools (inventory, POS, accounting, payroll, team, subscription) on 0001–0045"
+# no migration: the tools use functions already in 0001–0045 (the schema of Staging); 129 runs on the data of the platform flows (126)
+stg_db l55; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d l55 -f "$MIG/$m.sql" >/dev/null; done
+run_suite l55 "$HERE/126_platform_flows.test.sql" 'ALL PLATFORM FLOW TESTS PASSED' "platform flows (the data the assistant reads)"
+run_suite l55 "$HERE/129_assistant_reads.test.sql" 'ALL ASSISTANT READ TESTS PASSED' "Assistant reads per module: owner, member scoped to one branch, another company and no session — permissions, plan, branch scope and isolation enforced by the database"
+
 echo "== Scenario 9: a busy table makes 0005 fail fast (lock_timeout) with zero changes"
 base s9
 "${RUNAS[@]}" psql -X -q -h "$WORK" -p "$PORT" -U postgres -d s9 \

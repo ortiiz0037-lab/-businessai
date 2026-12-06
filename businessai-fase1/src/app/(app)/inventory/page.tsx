@@ -6,6 +6,8 @@ import { InventoryNav, NoInventoryAccess } from '@/components/inventory/nav'
 import { inventoryPage, productLabel, trackedProducts } from '@/lib/inventory/page'
 import { movementKind, qtyText } from '@/lib/inventory/labels'
 import { normalizeRow, suggest } from '@/lib/inventory/replenishment'
+import { inventoryValuation } from '@/lib/inventory/valuation'
+import { NegativeStockNotice } from '@/components/inventory/valuation'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,7 +27,8 @@ export default async function InventoryHome() {
   ])
   const levels = (lv ?? []) as { branch_id: string; on_hand: number; in_transit: number; avg_cost_cents: number | null }[]
   const low = ((rp ?? []) as Record<string, unknown>[]).map((r) => suggest(normalizeRow(r))).filter((s) => s.needed)
-  const value = levels.reduce((s, l) => s + Number(l.on_hand) * Number(l.avg_cost_cents ?? 0), 0)
+  // official value: positive stock only; negative positions are an anomaly shown apart (src/lib/inventory/valuation.ts)
+  const valuation = inventoryValuation(levels)
   const branchName = new Map(((br ?? []) as { id: string; name: string }[]).map((b) => [b.id, b.name]))
   const movements = (mv ?? []) as { id: number; kind: string; quantity: number; item_id: string; variant_id: string | null; branch_id: string; occurred_at: string }[]
   const pendingPo = ((pos ?? []) as { status: string }[]).filter((p) => p.status === 'pending_approval').length
@@ -41,7 +44,8 @@ export default async function InventoryHome() {
         <StatCard icon="clock" label={tr('En tránsito', 'In transit')} value={qtyText(levels.reduce((s, l) => s + Number(l.in_transit), 0))} hint={tr(`${((trs ?? []) as unknown[]).length} transferencias abiertas`, `${((trs ?? []) as unknown[]).length} open transfers`)} />
         <StatCard icon="file" tone="gold" label={tr('Por aprobar', 'To approve')} value={String(((adj ?? []) as unknown[]).length + pendingPo)} hint={tr('Ajustes y órdenes de compra', 'Adjustments and purchase orders')} />
       </div>
-      {access.approve && <p className="text-sm text-muted">{tr('Valor del inventario (costo promedio, no contabilizado): ', 'Inventory value (average cost, not posted): ')}<strong className="text-fg tabular-nums" data-testid="inventory-value">{money(value)}</strong></p>}
+      {access.approve && <p className="text-sm text-muted">{tr('Valor del inventario (costo promedio, no contabilizado): ', 'Inventory value (average cost, not posted): ')}<strong className="text-fg tabular-nums" data-testid="inventory-value">{money(String(valuation.valueCents ?? 0n))}</strong></p>}
+      <NegativeStockNotice v={access.approve ? valuation : { ...valuation, negativeValueCents: null }} tr={tr} money={money} />
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="card min-w-0 p-5" aria-labelledby="low-title">
           <div className="flex items-center justify-between"><h2 id="low-title" className="font-display text-lg font-semibold text-fg">{tr('Alertas de inventario bajo', 'Low stock alerts')}</h2>

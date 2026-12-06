@@ -33,12 +33,20 @@ import { branchesTool } from '@/lib/assistant/modules/branches'
 import { studioDocs, readStudioDoc, proposeDraft, proposeEdit, proposeLetter, proposeVoucher, actions as studioActions } from '@/lib/assistant/modules/studio'
 import type { ActionDef } from '@/lib/assistant/actions'
 import { calc, prepare } from '@/lib/assistant/modules/core'
+import { inventoryStatus, stockLevels } from '@/lib/assistant/modules/inventory'
+import { posSales, posShifts } from '@/lib/assistant/modules/pos'
+import { balanceSheet, trialBalance } from '@/lib/assistant/modules/accounting'
+import { payrollRuns, payrollRun } from '@/lib/assistant/modules/payroll'
+import { teamMembers } from '@/lib/assistant/modules/team'
+import { subscriptionStatus } from '@/lib/assistant/modules/subscription'
 
 export { PERMISSION_KEYS, loadAccess, ToolError, type PermissionKey, type Access, type ToolContext, type ToolDef } from '@/lib/assistant/kit'
 export { rankSignals, type Signal } from '@/lib/assistant/modules/dashboard'
 
 export const TOOLS: ToolDef[] = [overview, invoices, payments, bills, budget, clients, client, documents, employees, attendance, workforceStatus, income, bank, studioDocs, pipeline, opportunities, followups,
-  catalogSearch, branchesTool, aging, recommendations, readStudioDoc, calc, proposeDraft, proposeActivity, proposeLetter, proposeVoucher, proposeEdit, prepare]
+  catalogSearch, branchesTool, aging, recommendations, readStudioDoc, calc, proposeDraft, proposeActivity, proposeLetter, proposeVoucher, proposeEdit, prepare,
+  // Phase 2 — read tools of inventory, POS, accounting, payroll, team and subscription (appended: the order above is unchanged)
+  inventoryStatus, stockLevels, posSales, posShifts, balanceSheet, trialBalance, payrollRuns, payrollRun, teamMembers, subscriptionStatus]
 export const TOOL_NAMES = TOOLS.map((t) => t.name)
 export const findTool = (name: string) => TOOLS.find((t) => t.name === name)
 

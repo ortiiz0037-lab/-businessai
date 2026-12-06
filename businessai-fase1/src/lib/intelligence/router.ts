@@ -32,14 +32,14 @@ export function tiersFor(m: ModelEntry, cfg: RouterConfig): Tier[] {
 }
 
 const P3 = /\b(analiz|analy[sz]|compar|proyecci|projection|forecast|estrategi|strategy|tendencia|trend|escenario|scenario|por qu[eé]|why|recomiend|recommend|plan de acci|action plan|prioridad|priorit|qu[eé] debo|what should)/i
-const P2 = /\b(factur|invoice|pag[oa]|payment|cobr|collect|deud|debt|owe|saldo|balance|gasto|expense|bill|presupuest|budget|ingres|revenue|income|utilidad|profit|p[eé]rdida|loss|impuesto|tax|n[oó]mina|payroll|asistencia|attendance|horas|hours|ponche|punch|empleado|employee|vencid|overdue|caja|cash|banco|bank|contab|account|estado de resultados|statement|cotizaci|quote|recibo|receipt|carta|letter|contrato|contract|borrador|draft|registr|record|cu[aá]nto|how much|how many|total|monto|amount|resumen|summary|overview|ventas|vend[ií]|sales|sold|precio|price|antig[uü]edad|aging|ageing|\$|\d)/i
-const P1 = /\b(cliente|client|proveedor|vendor|documento|document|busca|find|search|lista|list|muestra|show|cat[aá]logo|catalog|producto|product|servicio|service|sucursal|branch)/i
+const P2 = /\b(inventari|inventory|existencia|stock|reponer|reorder|punto de venta|point of sale|turno|shift|balance general|balanza|trial balance|factur|invoice|pag[oa]|payment|cobr|collect|deud|debt|owe|saldo|balance|gasto|expense|bill|presupuest|budget|ingres|revenue|income|utilidad|profit|p[eé]rdida|loss|impuesto|tax|n[oó]mina|payroll|asistencia|attendance|horas|hours|ponche|punch|empleado|employee|vencid|overdue|caja|cash|banco|bank|contab|account|estado de resultados|statement|cotizaci|quote|recibo|receipt|carta|letter|contrato|contract|borrador|draft|registr|record|cu[aá]nto|how much|how many|total|monto|amount|resumen|summary|overview|ventas|vend[ií]|sales|sold|precio|price|antig[uü]edad|aging|ageing|\$|\d)/i
+const P1 = /\b(equipo|team|miembro|member|usuario|user|invitaci|invitation|suscripci|subscription|cliente|client|proveedor|vendor|documento|document|busca|find|search|lista|list|muestra|show|cat[aá]logo|catalog|producto|product|servicio|service|sucursal|branch)/i
 
 export function classify(text: string, screenArea: string | null): { tier: Tier; reason: string } {
   const t = text.normalize('NFC')
   if (P3.test(t) && (P2.test(t) || /finance|receivables|payables|accounting|bank/.test(screenArea ?? ''))) return { tier: 'P3', reason: 'analysis_with_business_data' }
   if (P2.test(t)) return { tier: 'P2', reason: 'business_figures_or_action' }
-  if (screenArea && ['finance', 'receivables', 'payables', 'accounting', 'bank', 'payments', 'workforce'].includes(screenArea) && t.length > 12) return { tier: 'P2', reason: `financial_screen:${screenArea}` }
+  if (screenArea && ['finance', 'receivables', 'payables', 'accounting', 'bank', 'payments', 'workforce', 'inventory', 'pos', 'payroll'].includes(screenArea) && t.length > 12) return { tier: 'P2', reason: `financial_screen:${screenArea}` }
   if (P1.test(t) || t.length > 80) return { tier: 'P1', reason: 'light_query' }
   return { tier: 'P0', reason: 'conversational' }
 }

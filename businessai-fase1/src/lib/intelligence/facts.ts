@@ -17,7 +17,7 @@
 import type { Locale } from '@/lib/i18n/app'
 import { formatCents } from '@/lib/finance/money'
 
-export type Kind = 'money' | 'count' | 'date' | 'hours' | 'percent' | 'text'
+export type Kind = 'money' | 'count' | 'date' | 'hours' | 'percent' | 'quantity' | 'text'
 export type ToolMeta = { source: string; complete: boolean; currency?: string; as_of?: string; from?: string; to?: string; note?: string }
 export type ToolOutput = { data: Record<string, unknown>; kinds: Record<string, Kind>; meta: ToolMeta }
 export type Fact = { ref: string; tool: string; output: ToolOutput }
@@ -95,13 +95,16 @@ export function renderValue(r: Resolved, locale: Locale): string | null {
     }
     case 'hours': return typeof value === 'string' && /^\d+\.\d$/.test(value) ? `${locale === 'en' ? value : value.replace('.', ',')} h` : null
     case 'percent': return typeof value === 'string' && /^-?\d+(\.\d)?$/.test(value) ? `${locale === 'en' ? value : value.replace('.', ',')} %` : null
+    // stock quantities (inventory): exact decimal strings with up to 3 decimals (units can be fractional: 2.5 kg)
+    case 'quantity': return typeof value === 'string' && /^-?\d+(\.\d{1,3})?$/.test(value)
+      ? new Intl.NumberFormat(tag(locale), { maximumFractionDigits: 3 }).format(Number(value)) : null
     case 'text': return typeof value === 'boolean' ? (value ? (locale === 'en' ? 'yes' : 'sí') : 'no') : String(value).replace(/\[\[|\]\]|[<>]/g, '').slice(0, 300)
   }
 }
 
 // ------------------------------------------------------------- verification
 export const PLACEHOLDER = /\[\[\s*(T\d{1,3}(?:\.[A-Za-z0-9_]{1,40}){1,8})\s*\]\]/g
-const INTERNAL_PATH = /\/(?:dashboard|clients|documents|receivables|payments|payables|bank|finance|accounting|workforce|studio|billing|settings|assistant)(?:\/[\w\-/]*)?(?:\?[\w=&\-.%]*)?/g
+const INTERNAL_PATH = /\/(?:dashboard|clients|documents|receivables|payments|payables|bank|finance|accounting|workforce|studio|billing|settings|assistant|inventory|pos|payroll)(?:\/[\w\-/]*)?(?:\?[\w=&\-.%]*)?/g
 export type Verification = { ok: boolean; rendered: string; violations: string[]; refs: string[] }
 
 export function verifyAndRender(text: string, store: FactStore, opts: { locale: Locale; question: string }): Verification {
