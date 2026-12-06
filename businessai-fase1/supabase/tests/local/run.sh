@@ -1448,6 +1448,32 @@ check "$(asuser c5300000-0000-4000-8000-000000000003 "select 'seen=' || count(*)
 run_suite p53 "$HERE/10_rls_business.test.sql" 'ALL RLS TESTS PASSED' "RLS suite on the migrated production shape"
 run_suite p53 "$HERE/126_platform_flows.test.sql" 'ALL PLATFORM FLOW TESTS PASSED' "platform flows on the migrated production shape (alongside the legacy companies)"
 
+echo "== Scenario 54: global assistant Phase 1 — 0046 action registry (LOCAL DRAFT in supabase/drafts: in no staging / production script)"
+P46=0046_assistant_action_kinds; DRAFTS="$HERE/../../drafts"
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0046")/$(ls "$MIG" | grep -c '^0046')" 0/0 "0046 is in no staging or production script and not in supabase/migrations"
+stg_db l54a; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d l54a -f "$MIG/$m.sql" >/dev/null; done; fingerprint l54a "$WORK/fp46_before.txt"
+psqlq -d l54a -f "$DRAFTS/$P46.sql" >/dev/null && psqlq -d l54a -f "$DRAFTS/$P46.sql" >/dev/null && check ok ok "0046 applies and re-applies cleanly on 0001–0045"
+check "$(ro l54a "$VER")" OK "verify_0014a answers OK with 0046"
+run_suite l54a "$HERE/128_assistant_action_kinds.test.sql" 'ALL ASSISTANT ACTION KINDS TESTS PASSED' "Action registry (six kinds of 0041 unchanged; level, permissions and kind from the registry; write / important / disabled / unknown kinds refused; level 5 cannot be registered; not reachable from the API)"
+# (106_crm is not repeated here: one of its assertions reads the CHECK constraint of 0035 by name, which 0046 replaces
+#  by a foreign key on purpose; proposing CRM notes / tasks with 0046 is asserted by suite 128 and the CRM e2e)
+for t in "98_intelligence:ALL INTELLIGENCE TESTS PASSED" "116_assistant_finance:ALL ASSISTANT FINANCE TESTS PASSED" "118_studio_advanced:ALL STUDIO ADVANCED TESTS PASSED" \
+         "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED"; do
+  db="l54_${t%%_*}"; stg_db "$db"; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d "$db" -f "$MIG/$m.sql" >/dev/null; done; psqlq -d "$db" -f "$DRAFTS/$P46.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0046: ${t%%:*} suite (unchanged behaviour)"
+done
+stg_db l54c; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d l54c -f "$MIG/$m.sql" >/dev/null; done; psqlq -d l54c -f "$DRAFTS/$P46.sql" >/dev/null
+if psqlq -d l54c -f "$DRAFTS/0046_rollback.sql" >"$WORK/l54c.out" 2>&1; then check ok ok "0046 rollback runs"; else head -3 "$WORK/l54c.out"; check failed ok "0046 rollback runs"; fi
+fingerprint l54c "$WORK/fp46_after.txt"
+if diff -u "$WORK/fp46_before.txt" "$WORK/fp46_after.txt" > "$WORK/fp46.diff"; then check ok ok "after the 0046 rollback the catalog is identical to 0045"
+else head -20 "$WORK/fp46.diff"; check different ok "after the 0046 rollback the catalog is identical to 0045"; fi
+psqlq -d l54c -f "$DRAFTS/$P46.sql" >/dev/null && check ok ok "0046 applies again after its rollback"
+# l54a: suite 128 left a 'write' kind registered; an action of it makes the rollback refuse
+psqlq -d l54a -c "insert into public.assistant_actions (company_id, conversation_id, user_id, kind, level, summary, payload) select company_id, id, user_id, 'crm_update_client', 'write', 'x', '{}' from public.assistant_conversations limit 1" >/dev/null
+if psqlq -d l54a -f "$DRAFTS/0046_rollback.sql" >"$WORK/l54a.out" 2>&1; then check ran refused "0046 rollback while a write-level action exists"; else
+  grep -q "BA0046 rollback" "$WORK/l54a.out" && check refused refused "0046 rollback refuses while an action of a kind registered after 0046 exists (nothing changed)"; fi
+check "$(count l54a "select count(*) from public.assistant_action_kinds")" 8 "… and the registry is still there"
+
 echo "== Scenario 9: a busy table makes 0005 fail fast (lock_timeout) with zero changes"
 base s9
 "${RUNAS[@]}" psql -X -q -h "$WORK" -p "$PORT" -U postgres -d s9 \

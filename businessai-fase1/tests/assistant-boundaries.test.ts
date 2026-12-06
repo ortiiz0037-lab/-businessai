@@ -28,14 +28,16 @@ describe('assistant boundaries', () => {
   it('client components import server modules for types only', () => {
     for (const f of files('components/assistant')) {
       const s = readFileSync(f, 'utf8')
-      for (const m of s.matchAll(/^import (type )?[^\n]*from '(@\/lib\/(assistant\/(service|tools|engine|config)|intelligence\/[a-z-/]+))'/gm)) {
+      for (const m of s.matchAll(/^import (type )?[^\n]*from '(@\/lib\/(assistant\/(service|tools|engine|config|kit|actions|modules\/[a-z]+)|intelligence\/[a-z-/]+))'/gm)) {
         expect(m[1], `${f}: ${m[2]}`).toBe('type ')
       }
     }
   })
   it('the database company and user are never parameters chosen by the model', () => {
-    const tools = readFileSync(join(root, 'lib/assistant/tools.ts'), 'utf8')
-    expect(tools).not.toMatch(/(company_id|user_id|companyId|userId)\s*:\s*(z\.|uuid)/)
+    // every file that declares tools or actions: the facade, the shared kit, the action registry and each module
+    const declared = [join(root, 'lib/assistant/tools.ts'), join(root, 'lib/assistant/kit.ts'), join(root, 'lib/assistant/actions.ts'), ...files('lib/assistant/modules')]
+    expect(declared.length).toBeGreaterThan(10)
+    for (const f of declared) expect(readFileSync(f, 'utf8'), f).not.toMatch(/(company_id|user_id|companyId|userId)\s*:\s*(z\.|uuid)/)
   })
   it('the stream endpoint checks the origin and bounds the body', () => {
     const r = readFileSync(join(root, 'app/api/assistant/stream/route.ts'), 'utf8')

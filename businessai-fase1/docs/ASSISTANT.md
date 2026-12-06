@@ -1,5 +1,42 @@
 # Asistente BusinessAI (Entrega 8)
 
+## Asistente global · Fase 1: registro central de módulos y acciones (prevalece sobre el texto de abajo)
+
+Arquitectura aprobada por el propietario como base definitiva del asistente global (texto y voz, todos
+los módulos; Studio es una herramienta más del mismo motor). Estado: **Fase 1 en local, sin commit**.
+
+**Niveles** (aprobados):
+
+| Nivel | Qué hace | Cómo se confirma | Estado |
+|---|---|---|---|
+| 0 Consultar | Lee con herramientas y los permisos del usuario | — | Implementado |
+| 1 Recomendar | Explica y aconseja | — | Implementado |
+| 2 Borrador | Propone un borrador (Studio, nota/tarea de CRM) | Confirmar en pantalla | Implementado (6 tipos) |
+| 3 Escritura | Cambia datos del negocio | Confirmar con antes / después | Fase 3 — la base de datos lo rechaza hoy |
+| 4 Importante | Enviar correos y documentos, emitir facturas | Confirmación reforzada **solo tocando la pantalla** (destinatarios, importes, resumen), caduca en 10 min, auditada | Fase 4 — la base de datos lo rechaza hoy |
+| 5 Solo en pantalla | Transferencias y movimientos de dinero, registrar cobros, cerrar nóminas, cambiar roles, eliminar datos | Nunca desde el asistente: `prepare_operation` solo abre la pantalla | No puede registrarse como acción (no existe ese nivel) |
+
+**Código**:
+
+| Archivo | Qué contiene |
+|---|---|
+| `src/lib/assistant/kit.ts` | Base común de las herramientas: permisos, contexto, `def`, ayudantes de datos tipados. |
+| `src/lib/assistant/modules/<módulo>.ts` | Herramientas de cada módulo (dashboard, clients, sales, payables, finance, workforce, crm, catalog, branches, studio, core) y sus **acciones confirmadas**. |
+| `src/lib/assistant/tools.ts` | Fachada: reúne las 29 herramientas en un orden FIJO (parte del prompt y de su caché) y todas las acciones en `ACTIONS`. |
+| `src/lib/assistant/actions.ts` | Contrato de una acción (`defineAction`: tipo, módulo, nivel, permisos, payload zod, `execute`) y el ejecutor genérico `runAction`. |
+| `src/lib/assistant/service.ts` | Reclama la acción con la firma del servidor, ejecuta la registrada para su tipo, guarda el progreso firmado y la completa. Mismos códigos de error que antes (`unknown_kind`, `invalid_payload`, …). |
+| `supabase/drafts/0046_assistant_action_kinds.sql` | **Borrador LOCAL** (fuera de `supabase/migrations/`: ningún script de Staging o Production lo ve). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/drafts/0046_rollback.sql`. |
+
+Añadir una acción de un módulo = declararla con `defineAction` en su módulo, añadirla a `ACTIONS` y
+registrarla en `assistant_action_kinds` (migración). `tests/assistant-actions.test.ts` exige que todo tipo
+que una herramienta proponga esté registrado y que nivel, módulo y permisos coincidan con la base de datos.
+
+Pruebas de la Fase 1: las 29 herramientas idénticas byte a byte (nombre, descripción, nivel, esquema
+estricto y oferta para 40 combinaciones de permisos); `tests/assistant-actions.test.ts`; límites del
+asistente ampliados a `kit.ts`, `actions.ts` y `modules/`; SQL `128_assistant_action_kinds` y escenario 54
+del arnés local (aplicar / reaplicar 0046, suites del asistente y de la plataforma con 0046, rollback
+idéntico a 0045 y rechazo del rollback si ya hay acciones de tipos posteriores).
+
 ## S9. Verificación de la plataforma (prevalece sobre el texto de abajo)
 
 - **Sin proveedor no hay respuestas**: sin `ANTHROPIC_API_KEY` (y la clave de servidor `ASSISTANT_SERVER_KEYS`)
@@ -152,7 +189,7 @@ Archivos:
 |---|---|
 | `src/lib/assistant/config.ts` | Lectura de la configuración del servidor; estado público sin clave ni URL. |
 | `src/lib/assistant/provider.ts` | Capa de proveedor independiente (`LlmProvider`); implementación con el SDK oficial; errores tipados → códigos cortos. |
-| `src/lib/assistant/tools.ts` | Registro de herramientas: esquemas zod → JSON Schema estricto, permisos y plan por herramienta, límites de filas, datos mínimos. |
+| `src/lib/assistant/tools.ts` (+ `kit.ts`, `modules/`, `actions.ts`, ver Fase 1 arriba) | Registro de herramientas: esquemas zod → JSON Schema estricto, permisos y plan por herramienta, límites de filas, datos mínimos. |
 | `src/lib/assistant/engine.ts` | Bucle manual: `end_turn`, `tool_use`, `pause_turn`, `max_tokens`, `refusal`, `model_context_window_exceeded`; límites de pasos y llamadas. |
 | `src/lib/assistant/prompt.ts` | Prompt del sistema, contexto de pantalla, envoltura de datos no confiables, detección de inyección, saneado de la respuesta. |
 | `src/lib/assistant/service.ts` | Orquestación con la sesión del usuario: límites, conversaciones, auditoría, acciones confirmadas. |

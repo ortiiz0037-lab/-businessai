@@ -9,10 +9,6 @@
  * forged from the REST API. The company is the active membership; the user
  * is the one verified by the Auth server. Neither comes from the request.
  */
-import { applyEdits, EditOps } from '@/lib/studio/edit-ops'
-import { loadDoc } from '@/lib/studio/server'
-import { studioErrorCode } from '@/lib/studio/model'
-import { createFinanceDraft } from '@/lib/studio/finance-draft'
 import { z } from 'zod'
 import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
@@ -26,14 +22,12 @@ import { classify, route } from '@/lib/intelligence/router'
 import { FactStore } from '@/lib/intelligence/facts'
 import { formatNanos } from '@/lib/intelligence/cost'
 import type { LlmProvider } from '@/lib/intelligence/types'
-import { loadAccess, toolsFor, TOOLS, type ToolContext } from '@/lib/assistant/tools'
+import { loadAccess, toolsFor, TOOLS, ACTIONS, type ToolContext } from '@/lib/assistant/tools'
+import { runAction } from '@/lib/assistant/actions'
 import { runTurn, type HistoryItem, type TraceEntry, type TurnResult } from '@/lib/assistant/engine'
 import { PROMPT_MARKERS, screenFromPath, systemPrompt, titleFrom } from '@/lib/assistant/prompt'
 import { randomUUID } from 'node:crypto'
 import { COPY } from '@/lib/assistant/copy'
-import { KINDS, type Kind } from '@/lib/studio/model'
-import { createAssistantDraft } from '@/lib/studio/draft'
-import { BODY_LIMITS } from '@/lib/studio/assistant'
 
 export type ChatMessage = { id: number; role: 'user' | 'assistant'; content: string; tools: TraceEntry[]; status: string; created_at: string; turn: TurnMeta | null }
 export type TurnMeta = { model: string | null; tier: string | null; verification: string | null; status: string; cost: string | null }
@@ -220,107 +214,24 @@ export async function runSignedTurn(s: Session, cfg: Extract<AssistantConfig, { 
 const REGENERATE = 'VERIFICATION FAILED: your answer contains figures, dates or numbers that are not placeholders of tool results, or placeholders that do not resolve. Rewrite the same answer citing every figure with [[Tn.path]] placeholders (use calculate for derived figures). Do not add new information. Problems:'
 
 // ------------------------------------------------------------- confirmed actions (A6)
-const DraftPayload = z.object({
-  kind: z.enum(KINDS as unknown as [Kind, ...Kind[]]), title: z.string().min(1).max(160), instruction: z.string().min(5).max(4000),
-  body: z.array(z.object({ type: z.enum(['heading', 'paragraph']), text: z.string().min(1).max(BODY_LIMITS.chars) }).strict()).max(BODY_LIMITS.sections).optional(),
-  refs: z.object({ client: z.uuid().nullable(), source_document: z.uuid().nullable(), employee: z.uuid().nullable(), vendor: z.uuid().nullable() }).strict(),
-}).strict()
-
-const CrmPayload = z.object({
-  kind: z.enum(['note', 'task']), subject: z.string().min(1).max(160), body: z.string().max(2000).nullable(), client_id: z.uuid(), opportunity_id: z.uuid().nullable(),
-  due_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T09:00:00-04:00$/).nullable(),
-}).strict()
-
-const EditPayload = z.object({ document_id: z.uuid(), version: z.number().int().min(1), ops: EditOps }).strict()
-const FinancePayload = z.object({ invoice_id: z.uuid().optional(), bill_id: z.uuid().optional(), payment_id: z.uuid().optional() }).strict()
-
 type ActionOutcome = { ok: boolean; status: string; error?: string; link?: string; actions?: ChatAction[] }
 
 async function executeAction(s: Session, signer: ServerSigner, actionId: string): Promise<{ ok: boolean; status: string; error?: string; link?: string }> {
   const c = signer.claim(actionId)
   const { data, error } = await s.supabase.rpc('assistant_claim_action', { act: actionId, key: c.key, ts: c.ts, mac: c.mac })
   if (error) return { ok: false, status: /BUSY/.test(error.message) ? 'busy' : 'error', error: error.hint ?? undefined }
-  const claimed = ((data ?? []) as { id: string; kind: string; payload: unknown; progress: { doc_id?: string } | null; attempt: number; company_id: string }[])[0]
+  const claimed = ((data ?? []) as { id: string; kind: string; payload: unknown; progress: unknown; attempt: number; company_id: string }[])[0]
   if (!claimed) return { ok: false, status: 'failed', error: 'too_many_attempts' }
-  let result: { ok: true; link: string; missing: string[] } | { ok: false; error: string }
-  if (claimed.kind === 'studio_draft') {
-    const payload = DraftPayload.safeParse(claimed.payload)
-    if (!payload.success) result = { ok: false, error: 'invalid_payload' }
-    else {
-      const r = await createAssistantDraft(s.supabase, claimed.company_id, { instruction: payload.data.instruction, body: payload.data.body, kind: payload.data.kind, title: payload.data.title, refs: payload.data.refs, locale: s.locale, today: today() }, {
-        docId: claimed.progress?.doc_id ?? null,
-        onCreated: async (id, version) => {
-          const progress = JSON.stringify({ doc_id: id, version })
-          const p = signer.progress(actionId, progress)
-          await s.supabase.rpc('assistant_action_progress', { act: actionId, progress_text: progress, key: p.key, ts: p.ts, mac: p.mac })
-        },
-      })
-      result = r.ok ? { ok: true, link: `/studio/${r.id}`, missing: r.missing.slice(0, 12) } : { ok: false, error: r.error }
-    }
-  } else if (claimed.kind === 'crm_note' || claimed.kind === 'crm_task') {
-    // CRM note / task (0035): saved by crm_save_activity with the action id as the idempotency key,
-    // so a retried confirmation never creates a second activity.
-    const payload = CrmPayload.safeParse(claimed.payload)
-    if (!payload.success || (claimed.kind === 'crm_task') !== (payload.data.kind === 'task')) result = { ok: false, error: 'invalid_payload' }
-    else {
-      const p = payload.data
-      const { error } = await s.supabase.rpc('crm_save_activity', { target: claimed.company_id, act: null, p_kind: p.kind, p_subject: p.subject, p_body: p.body, p_direction: null,
-        client: p.client_id, contact: null, opp: p.opportunity_id, p_due_at: p.due_at, assignee: null, expected_version: null, idem: actionId, p_origin: 'assistant' })
-      result = error ? { ok: false, error: /FORBIDDEN|NOT_FOUND/.test(error.message) ? 'forbidden' : 'save_failed' }
-        : { ok: true, link: p.opportunity_id ? `/crm/opportunities/${p.opportunity_id}` : `/clients/${p.client_id}`, missing: [] }
-    }
-  } else if (claimed.kind === 'studio_collection_letter' || claimed.kind === 'studio_payment_voucher') {
-    // S4 (0040): the same function as the invoice / expense screens; Studio reads the figures from Finance.
-    const payload = FinancePayload.safeParse(claimed.payload)
-    const input = !payload.success ? null
-      : claimed.kind === 'studio_collection_letter' && payload.data.invoice_id ? { kind: 'collection_letter' as const, documentId: payload.data.invoice_id, locale: s.locale, origin: 'assistant' as const }
-      : claimed.kind === 'studio_payment_voucher' && payload.data.bill_id && payload.data.payment_id ? { kind: 'payment_voucher' as const, billId: payload.data.bill_id, paymentId: payload.data.payment_id, locale: s.locale, origin: 'assistant' as const }
-      : null
-    if (!input) result = { ok: false, error: 'invalid_payload' }
-    else {
-      const r = await createFinanceDraft(s.supabase, claimed.company_id, input, {
-        docId: claimed.progress?.doc_id ?? null,
-        onCreated: async (id, version) => {
-          const progress = JSON.stringify({ doc_id: id, version })
-          const p = signer.progress(actionId, progress)
-          await s.supabase.rpc('assistant_action_progress', { act: actionId, progress_text: progress, key: p.key, ts: p.ts, mac: p.mac })
-        },
-      })
-      result = r.ok ? { ok: true, link: `/studio/${r.id}`, missing: [] } : { ok: false, error: r.error }
-    }
-  } else if (claimed.kind === 'studio_edit') {
-    // S5 (0041): edits of a Studio DRAFT, applied on the exact version they were proposed for (optimistic lock)
-    const payload = EditPayload.safeParse(claimed.payload)
-    if (!payload.success) result = { ok: false, error: 'invalid_payload' }
-    else {
-      const { document_id, version, ops } = payload.data
-      const doc = await loadDoc(s.supabase, claimed.company_id, document_id)
-      const saved = (claimed.progress as { saved_version?: number } | null)?.saved_version
-      if (!doc) result = { ok: false, error: 'studio_not_found' }
-      else if (saved && doc.version === saved) result = { ok: true, link: `/studio/${doc.id}/compare?from=${version}&to=${saved}`, missing: [] }   // an earlier attempt already saved it
-      else if (doc.status !== 'draft') result = { ok: false, error: 'studio_locked' }
-      else if (doc.version !== version) result = { ok: false, error: 'studio_conflict' }
-      else {
-        const applied = applyEdits(doc.content, doc.page, ops)
-        if (!applied.ok) result = { ok: false, error: applied.error.slice(0, 60) }
-        else {
-          const { data, error } = await s.supabase.rpc('studio_save_document', {
-            target: claimed.company_id, doc: doc.id, doc_kind: doc.kind, doc_title: doc.title, doc_folder: doc.folder, doc_content: applied.content, doc_page: applied.page,
-            client: doc.client_id, source_document: doc.source_document_id, employee: doc.employee_id, vendor: doc.vendor_id, template: doc.template_id, base: doc.base_key,
-            expected_version: version, doc_origin: doc.origin,
-          })
-          const row = ((data ?? []) as { id: string; version: number }[])[0]
-          if (error || !row) result = { ok: false, error: studioErrorCode(error) }
-          else {
-            const progress = JSON.stringify({ saved_version: row.version })
-            const p = signer.progress(actionId, progress)
-            await s.supabase.rpc('assistant_action_progress', { act: actionId, progress_text: progress, key: p.key, ts: p.ts, mac: p.mac })
-            result = { ok: true, link: `/studio/${doc.id}/compare?from=${version}&to=${row.version}`, missing: [] }
-          }
-        }
-      }
-    }
-  } else result = { ok: false, error: 'unknown_kind' }
+  // generic executor: the registered action of this kind (src/lib/assistant/actions.ts), on the claimed row
+  const result = await runAction(ACTIONS, {
+    supabase: s.supabase, companyId: claimed.company_id, actionId, kind: claimed.kind, locale: s.locale, today: today(),
+    progress: claimed.progress && typeof claimed.progress === 'object' ? claimed.progress as Record<string, unknown> : null,
+    saveProgress: async (obj) => {
+      const progress = JSON.stringify(obj)
+      const p = signer.progress(actionId, progress)
+      await s.supabase.rpc('assistant_action_progress', { act: actionId, progress_text: progress, key: p.key, ts: p.ts, mac: p.mac })
+    },
+  }, claimed.payload)
   const res = result.ok ? JSON.stringify({ link: result.link, missing: result.missing }) : null
   const err = result.ok ? null : result.error
   const k = signer.complete(actionId, result.ok, res, err)
