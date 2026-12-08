@@ -1,6 +1,6 @@
 # Verificación en dos pasos (MFA, TOTP)
 
-Estado: **implementado y probado en local** (borrador `supabase/drafts/0052_mfa.sql`, no aplicado en Staging ni
+Estado: **implementado y probado en local** (borrador `supabase/migrations/0052_mfa.sql` con STAGING-GATE, no aplicado en Staging ni
 Production). Proveedor: Supabase Auth MFA (TOTP), incluido en todo proyecto de Supabase sin claves adicionales.
 
 ## Qué hace

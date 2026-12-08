@@ -10,7 +10,7 @@
  *   - no console or server errors.
  *
  *   npm run build && PSQL=… DB=ba_e2e_il bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_il -f supabase/drafts/0051_inventory_ledger.sql
+ *   psql … -d ba_e2e_il -f supabase/migrations/0051_inventory_ledger.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_il node e2e/inventory-ledger.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

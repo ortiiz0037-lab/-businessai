@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0050 · Scheduler controls and overdue invoices
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Requires 0048 (scheduler). Tested only on local databases
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (gated by STAGING-GATE). Requires 0048 (scheduler). Tested only on local databases
 -- (supabase/tests/local/134_scheduler_controls.test.sql, scenario 60).
 --
 --   * scheduler_settings: a company can PAUSE each of its scheduled jobs (recurring_bills, ar_refresh,
@@ -17,7 +17,7 @@
 --     5 minutes per company. Never sends e-mail (the e-mail step stays with the cron route).
 --   * scheduler_runs gains trigger ('cron' | 'manual') and actor; scheduler_last_pass(target) tells a settings
 --     manager WHEN the scheduler last ran (a time only, even when the pass had nothing to do for the company).
--- Rollback: supabase/drafts/0050_rollback.sql (restores 0048's scheduler_run; invoices already marked overdue stay
+-- Rollback: supabase/rollback/0050_rollback.sql (restores 0048's scheduler_run; invoices already marked overdue stay
 -- overdue — that is their real state).
 -- =====================================================================
 

@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0046 · Assistant action registry (global assistant, Phase 1)
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Kept in supabase/drafts/ (not supabase/migrations/) so that no
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (promoted to supabase/migrations/, gated by STAGING-GATE). Earlier kept in supabase/drafts/ so that no
 -- Staging or Production script can see it; tested only on local databases (supabase/tests/local, scenario 54).
 -- Promoting it (move to supabase/migrations/, staging ORDER, docs/MIGRATIONS.md, inspect state) needs the owner's approval.
 -- Requires 0041 (assistant_propose with studio_edit) and 0014a (permission catalog).
@@ -22,7 +22,7 @@
 -- Behaviour is unchanged: the six existing kinds are seeded with level 'draft' and exactly the
 -- permissions of 0041; assistant_propose keeps its signature, grants, errors, limits and audit event.
 -- The table is written only by migrations (no grant to anon / authenticated).
--- Rollback: supabase/drafts/0046_rollback.sql (restores the 0041 definitions).
+-- Rollback: supabase/rollback/0046_rollback.sql (restores the 0041 definitions).
 -- =====================================================================
 
 begin;

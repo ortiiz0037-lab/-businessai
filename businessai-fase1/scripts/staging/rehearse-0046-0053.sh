@@ -4,11 +4,13 @@
 # 0001–0045 (state since run #48), then both recovery paths. Never connects to Supabase: it refuses any
 # non-local PSQL and works on throw-away databases of a LOCAL PostgreSQL.
 #
-# The drafts live in supabase/drafts/ (no Staging or Production script can see them). This rehearsal
-# PROMOTES them in a temporary copy of scripts/ + supabase/ — exactly the change a promotion commit would
-# make: each draft into supabase/migrations/, its rollback into supabase/rollback/00NN_rollback.sql, the
-# names appended to ORDER in apply-migrations.sh — and then runs that copy of the REAL
-# apply-migrations.sh with the REAL pinned staging / production refs, as staging.yml does:
+# The eight migrations are PROMOTED in the repository (supabase/migrations/ + supabase/rollback/, names
+# appended to ORDER after 0045) and each carries the STAGING-GATE line, so no Staging run applies one
+# without its own approval; the Production plan (scripts/production/lib.sh prod_order) stops at 0045.
+# The rehearsal works on a temporary copy of scripts/ + supabase/ + staging.yml and runs the REAL
+# apply-migrations.sh with the REAL pinned staging / production refs, simulating each label of
+# staging.yml step by step (SINGLE_DRAFT taken from the workflow file, SINGLE_LATER from ORDER, the
+# dry-run guard "Pending == exactly it, Held == the later ones", apply, confirm, state, verify-step.sh):
 #   0. Staging today: 0001–0045 through the script, staging marker, fictitious data (two companies, a
 #      client, a quote); 0046–0053 held without approval.
 #   1. Backup before the first step: pg_dump -Fc (the owner's §1b dump).
@@ -51,28 +53,24 @@ ok() { if [[ "$1" == "$2" ]]; then pass=$((pass+1)); echo "PASS: $3"; else fail=
 url() { echo "postgresql://postgres.$STG@/$1?host=$PG_HOST&port=$PG_PORT"; }
 WORK=$(mktemp -d); chmod 755 "$WORK"; trap 'rm -rf "$WORK"' EXIT
 
-echo "== Promotion (temporary copy only; the repository is not changed)"
-root="$WORK/repo"; mkdir -p "$root"; cp -r "$real_root/scripts" "$real_root/supabase" "$root/"; sb="$root/supabase"
+echo "== Promotion state of the repository (read-only checks; work happens on a temporary copy)"
+root="$WORK/repo"; mkdir -p "$root/.github/workflows"; cp -r "$real_root/scripts" "$real_root/supabase" "$root/"; sb="$root/supabase"
+YML="$real_root/../.github/workflows/staging.yml"; cp "$YML" "$root/.github/workflows/staging.yml"
 promo_ok=1
 for m in "${STEPS[@]}"; do
   n=${m%%_*}
-  [[ -f "$real_root/supabase/drafts/$m.sql" && -f "$real_root/supabase/drafts/${n}_rollback.sql" ]] || { echo "    missing $m or its rollback"; promo_ok=0; continue; }
-  [[ ! -e "$real_root/supabase/migrations/$m.sql" ]] || { echo "    $m is already in supabase/migrations"; promo_ok=0; }
-  cp "$real_root/supabase/drafts/$m.sql" "$sb/migrations/$m.sql"; cp "$real_root/supabase/drafts/${n}_rollback.sql" "$sb/rollback/${n}_rollback.sql"
+  [[ -f "$sb/migrations/$m.sql" && -f "$sb/rollback/${n}_rollback.sql" ]] || { echo "    missing $m or its rollback"; promo_ok=0; }
 done
-ok "$promo_ok" 1 "the eight drafts and their rollbacks exist and none is in supabase/migrations yet"
+ok "$promo_ok/$([[ -e "$sb/drafts" ]] && echo drafts-dir || echo none)" "1/none" "the eight migrations are in supabase/migrations, their rollbacks in supabase/rollback, supabase/drafts is gone"
 gated=0; for m in "${STEPS[@]}"; do grep -q '^-- STAGING-GATE: approval required' "$sb/migrations/$m.sql" && gated=$((gated+1)); done
-ok "$gated" "${#STEPS[@]}" "every promoted draft carries the STAGING-GATE line (none could be applied without approval)"
-python3 - "$root/scripts/staging/apply-migrations.sh" "${STEPS[@]}" <<'PY'
-import sys, re
-p, steps = sys.argv[1], sys.argv[2:]
-s = open(p).read()
-anchor = "  0045_platform_stabilization\n"
-assert s.count(anchor) == 1, "ORDER anchor not found"
-s = s.replace(anchor, anchor + "".join(f"  {m}\n" for m in steps))
-open(p, "w").write(s)
-PY
-ok "$?" 0 "ORDER extended with 0046–0053 after 0045 (copy of apply-migrations.sh)"
+ok "$gated" "${#STEPS[@]}" "every promoted migration carries the STAGING-GATE line (none could be applied without approval)"
+ORDER_ALL=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')   # as staging.yml reads it
+ok "$(sed -n '/^0045_platform_stabilization$/,$p' <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ')" "${STEPS[*]}" "ORDER ends 0045 → 0046 … 0053, nothing after"
+ok "$(for m in "${STEPS[@]}"; do grep -cx "$m" <<<"$ORDER_ALL"; done | paste -sd' ')" "1 1 1 1 1 1 1 1" "each of 0046–0053 appears exactly once in ORDER"
+ok "$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$root" | tail -1)/$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$root" | grep -c '^005\|^004[6-9]')" "0045_platform_stabilization/0" \
+  "Production plan (prod_order, unchanged lib.sh) still stops at 0045 and contains none of 0046–0053"
+ok "$(sed -n '/^ORDER=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+' | tail -1)/$(sed -n '/^ORDER=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -c '005[0-9]_\|004[6-9]_')" "0045_platform_stabilization/0" \
+  "the ORDER block (what Production reads) still ends at 0045; 0046–0053 are only in STAGING_ONLY"
 mig() { local u="$1"; shift; (cd "$root" && env STAGING_DB_URL="$u" STAGING_PROJECT_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" EXPECT_STAGING_REF="$STG" "$@" bash scripts/staging/apply-migrations.sh 2>&1); }
 fp() { q -d "$1" -tA -f "$sb/tests/local/catalog_fingerprint.sql" | grep -v 'ba_meta'; }
 fpn() { sed -E "s/\|acl=\{\"\\\\\"postgres\.$STG\\\\\"=arwdDxt\/\\\\\"postgres\.$STG\\\\\"\"\}$/|acl=/" "$1"; }
@@ -83,7 +81,7 @@ q -d postgres -c "create database $DB" >/dev/null
 q -d "$DB" -f "$sb/tests/local/00_supabase_shim.sql" >/dev/null
 
 echo "== 0. Staging today: 0001–0045 (run #48) through the same script"
-BEFORE=$(grep -l '^-- STAGING-GATE: approval required' "$real_root"/supabase/migrations/*.sql | xargs -n1 basename | sed 's/\.sql$//' | paste -sd,)
+BEFORE=$(grep -l '^-- STAGING-GATE: approval required' "$sb"/migrations/*.sql | xargs -n1 basename | sed 's/\.sql$//' | grep -vxF -f <(printf '%s\n' "${STEPS[@]}") | paste -sd,)
 o="$(mig "$(url $DB)" APPROVED_DRAFTS=$BEFORE)"; ok "$(grep -c 'Staging database is up to date and verified' <<<"$o")" 1 "staging shape rebuilt with apply-migrations.sh"
 base_records=$(q -d $DB -tA -c "select count(*) from ba_meta.applied_migrations")
 ok "$base_records" 43 "43 migrations recorded (0001–0045, as Staging)"
@@ -103,10 +101,19 @@ SQL
 counts() { q -d "$1" -tA -c "select (select count(*) from public.companies)||'/'||(select count(*) from public.clients)||'/'||(select count(*) from public.documents)||'/'||(select count(*) from public.memberships)"; }
 base_counts=$(counts $DB)
 ok "$(q -d $DB -tA -c "select count(*) from public.role_permissions")" 153 "permission matrix: 153 rows at 0045"
-o="$(mig "$(url $DB)" DRY_RUN=1)"
-ok "$(grep -c "^Held (draft not approved.*): ${STEPS[*]}$" <<<"$o")/$(grep -c '^No pending migrations' <<<"$o")" "1/1" \
-  "staging:check shape after promotion: nothing pending, 0046–0053 held (no 0001–0045 file changed)"
+fp $DB > "$WORK/fp_check_pre"; rec_pre=$(q -d $DB -tA -c "select string_agg(name || sha256, ',' order by name) from ba_meta.applied_migrations")
+APPR_CHECK=$(node -e '
+  const yml = require("fs").readFileSync(process.argv[1], "utf8")
+  const m = /\n          APPROVED_DRAFTS: \$\{\{ (.+) \}\}/.exec(yml)
+  const js = m[1].replace(/github\.event\.label\.name/g, "\"staging:check\"").replace(/github\.event_name/g, "\"pull_request\"").replace(/env\.\w+/g, "\"\"").replace(/inputs\.\w+/g, "undefined")
+  process.stdout.write(String(new Function("return (" + js + ")")()))' "$root/.github/workflows/staging.yml")
+ok "[$APPR_CHECK]" "[]" "staging:check approves no draft (APPROVED_DRAFTS evaluated from staging.yml is empty)"
+o="$(mig "$(url $DB)" DRY_RUN=1 VERIFY_0014A=1 APPROVED_DRAFTS="$APPR_CHECK")"   # the exact command of MODE=check
+ok "$(grep -c "^Held (draft not approved.*): ${STEPS[*]}$" <<<"$o")/$(grep -c '^No pending migrations' <<<"$o")/$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '→ applying' <<<"$o")" "1/1/1/0" \
+  "staging:check after promotion: nothing pending, exactly 0046–0053 held, verify_0014a OK, nothing applied"
 fp $DB > "$WORK/fp0"
+ok "$(diff -q "$WORK/fp_check_pre" "$WORK/fp0" >/dev/null && echo same || echo changed)/$([[ "$(q -d $DB -tA -c "select string_agg(name || sha256, ',' order by name) from ba_meta.applied_migrations")" == "$rec_pre" ]] && echo same || echo changed)" "same/same" \
+  "staging:check wrote nothing (catalog fingerprint and the 43 records identical)"
 
 echo "== 1. Backup before the first step (owner's logical dump, §1b)"
 "${RUNAS[@]}" "$PG_BIN/pg_dump" -h "$PG_HOST" -p "$PG_PORT" -U postgres -Fc "$DB" > "$WORK/before-0046.dump"; ok "$?" 0 "pg_dump -Fc of the 0045 state"
@@ -129,23 +136,67 @@ obj_ok() { # type:name ... → "ok" or the first missing one
     [[ "$r" == t ]] || { echo "missing $x"; return; }
   done; echo ok
 }
+# What staging.yml pins for a label (the same expression the workflow evaluates; never the label text)
+pinned() { node -e '
+  const yml = require("fs").readFileSync(process.argv[1], "utf8")
+  const m = /\n      SINGLE_DRAFT: \$\{\{ (.+) \}\}/.exec(yml)
+  const js = m[1].replace(/github\.event\.label\.name/g, JSON.stringify(process.argv[2]))
+  process.stdout.write(String(new Function("return (" + js + ")")()))' "$root/.github/workflows/staging.yml" "$1"; }
+# The migrate steps of staging.yml for a single-draft label, replayed locally: pin → later → gate/rollback →
+# dry-run guard (Pending == exactly it, Held == the later ones) → apply → confirm → state → verify-step.sh
+label_run() { # label db → prints the run log; returns non-zero where the workflow would stop
+  local label="$1" db="$2" d later plan held state bad
+  d=$(pinned "$label"); [[ -n "$d" ]] || { echo "ERROR: no draft is pinned for this label"; return 1; }
+  grep -qx "$d" <<<"$ORDER_ALL" || { echo "ERROR: $d is not in ORDER"; return 1; }
+  later=$(sed -n "/^$d\$/,\$p" <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ' -)
+  grep -q '^-- STAGING-GATE: approval required' "$sb/migrations/$d.sql" || { echo "ERROR: $d is not a gated draft"; return 1; }
+  [[ -f "$sb/rollback/${d%%_*}_rollback.sql" ]] || { echo "ERROR: rollback of $d missing"; return 1; }
+  echo "PINNED=$d"; echo "LATER=$later"
+  plan="$(mig "$(url $db)" DRY_RUN=1 APPROVED_DRAFTS=$d)"
+  [[ "$(grep '^Pending: ' <<<"$plan")" == "Pending: $d" ]] || { echo "STOP: the dry run does not list exactly $d; nothing applied"; return 1; }
+  held="$(grep '^Held' <<<"$plan" | sed 's/^Held[^:]*: //')"
+  [[ "$held" == "$later" ]] || { echo "STOP: held drafts are '$held', expected '$later'; nothing applied"; return 1; }
+  echo "OK: dry run lists exactly $d"
+  mig "$(url $db)" APPROVED_DRAFTS=$d || return 1
+  mig "$(url $db)" DRY_RUN=1 EXPECT_NONE=1 STATUS=1 VERIFY_0014A=1 APPROVED_DRAFTS=$d || return 1
+  state="$(PGOPTIONS='-c default_transaction_read_only=on' $PSQL_ADMIN -d "$db" -X -q -tA -F '|' -v ON_ERROR_STOP=1 -f "$sb/inspect/inspect_migration_state_staging.sql")"
+  bad="$(grep -E '^00' <<<"$state" | awk -F'|' -v later=" $later " '{ want = index(later, " " $1 " ") ? "not applied" : "applied" } !($2 == want || ($1 == "0008_definer_function_grants" && $2 == "n/a"))')"
+  [[ -z "$bad" ]] || { echo "ERROR: migration state differs from the plan:"; sed 's/^/ERROR:   /' <<<"$bad"; return 1; }
+  echo "STATE_OK"
+  (cd "$root" && STAGING_DB_URL="$(url $db)" EXPECT_STAGING_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" bash scripts/staging/verify-step.sh "$d") || return 1
+}
+ok "$(for l in 0045 0054 0099; do pinned "staging:migrate-$l"; echo; done | paste -sd'|')" "0045_platform_stabilization||" "labels: 0045 pins only 0045; unknown labels (0054, 0099) pin nothing"
+o="$(label_run staging:migrate-0054 $DB 2>&1)"; ok "$?/$(grep -c 'no draft is pinned' <<<"$o")" "1/1" "an unknown label (staging:migrate-0054) stops before touching the database"
+o="$(label_run staging:migrate-0047 $DB 2>&1)"; ok "$?/$(grep -c '^STOP: the dry run does not list exactly 0047_assistant_writes' <<<"$o")/$(grep -c '→ applying' <<<"$o")" "1/1/0" \
+  "label staging:migrate-0047 out of order (0046 not applied yet): the dry-run guard stops, nothing applied"
 for i in "${!STEPS[@]}"; do
-  m=${STEPS[$i]}; rest=("${STEPS[@]:$((i+1))}")
+  m=${STEPS[$i]}; rest=("${STEPS[@]:$((i+1))}"); label="staging:migrate-${m%%_*}"
   fp $DB > "$WORK/fp_pre"
   o="$(mig "$(url $DB)" DRY_RUN=1 APPROVED_DRAFTS=$m)"
   held_ok=1; [[ ${#rest[@]} -gt 0 ]] && held_ok=$(grep -c "^Held (draft not approved.*): ${rest[*]}$" <<<"$o")
   ok "$(grep -c "^Pending: $m$" <<<"$o")/$held_ok" "1/1" "$m dry run: pending exactly $m, later drafts held"
   fp $DB > "$WORK/fp_dry"; ok "$(diff -q "$WORK/fp_pre" "$WORK/fp_dry" >/dev/null && echo same || echo changed)" same "$m dry run wrote nothing"
-  o="$(mig "$(url $DB)" APPROVED_DRAFTS=$m)"
-  ok "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')$(grep -c 'Staging database is up to date and verified' <<<"$o")" "applying $m 1" "$m applied alone: up to date and verified"
-  [[ "$(grep -c 'Staging database is up to date and verified' <<<"$o")" == 1 ]] || grep -iE 'error|fail' <<<"$o" | head -5 | sed 's/^/    /'
-  o="$(mig "$(url $DB)" DRY_RUN=1 EXPECT_NONE=1 STATUS=1 VERIFY_0014A=1)"
-  ok "$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '✓' <<<"$o")" "1/$((base_records+1+i))" "$m confirm: verify_0014a OK (read-only), $((base_records+1+i)) recorded"
-  [[ "$(grep -c '^verify_0014a: OK$' <<<"$o")" == 1 ]] || grep -E 'verify_0014a|ERROR' <<<"$o" | head -5 | sed 's/^/    /'
+  if [[ $i -lt $((${#STEPS[@]}-1)) ]]; then  # the NEXT label, run too early, must stop at the guard
+    nl="staging:migrate-${STEPS[$((i+1))]%%_*}"; o="$(label_run "$nl" $DB 2>&1)"; rc=$?
+    fp $DB > "$WORK/fp_early"
+    ok "$rc/$(grep -c '→ applying' <<<"$o")/$(diff -q "$WORK/fp_pre" "$WORK/fp_early" >/dev/null && echo same || echo changed)" "1/0/same" "$nl before $label: stopped by the dry-run guard, nothing written"
+  fi
+  o="$(label_run "$label" $DB 2>&1)"; rc=$?
+  ok "$rc/$(grep '^PINNED=' <<<"$o")/$(grep '^LATER=' <<<"$o")" "0/PINNED=$m/LATER=${rest[*]}" "$label pins exactly $m; later still held: ${rest[*]:-none}"
+  ok "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')$(grep -c 'Staging database is up to date and verified' <<<"$o")" "applying $m 1" "$label applied only $m: up to date and verified"
+  ok "$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '✓' <<<"$o")/$(grep -c '^STATE_OK$' <<<"$o")" "1/$((base_records+1+i))/1" "$label confirm: verify_0014a OK, $((base_records+1+i)) recorded, 0001–0045 state as planned"
+  ok "$(grep -c "^OK: dry run lists exactly $m$" <<<"$o")/$(grep -c "^OK: $m verified (read-only)$" <<<"$o")/$(grep -c '^FAIL' <<<"$o")" "1/1/0" "$label verify-step.sh (read-only checks of the step) passes"
+  [[ $rc == 0 ]] || grep -E '^(FAIL|ERROR|STOP)|error' <<<"$o" | head -8 | sed 's/^/    /'
+  ok "$(q -d $DB -tA -c "select count(*) from ba_meta.applied_migrations where name > '$m'")" 0 "$label: nothing after $m recorded"
   ok "$(q -d $DB -tA -c "select count(*) from public.role_permissions")" 153 "$m permission matrix: still 153 rows"
   read -ra want <<<"${OBJS[$i]}"; ok "$(obj_ok $DB "${want[@]}")" ok "$m main objects present (${OBJS[$i]})"
   ok "$(counts $DB)" "$base_counts" "$m existing companies / clients / documents / memberships unchanged"
+  o="$(label_run "$label" $DB 2>&1)"; ok "$?/$(grep -c '→ applying' <<<"$o")" "1/0" "$label run again: nothing pending → the guard stops, nothing applied"
 done
+o="$(cd "$root" && STAGING_DB_URL="$(url $DB)" EXPECT_STAGING_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" bash scripts/staging/verify-step.sh 0054_unknown 2>&1)"
+ok "$?" 1 "verify-step.sh refuses an unknown step"
+o="$(cd "$root" && STAGING_DB_URL="$(url $DB)&x=$PROD" EXPECT_STAGING_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" bash scripts/staging/verify-step.sh 0046_assistant_action_kinds 2>&1)"
+ok "$(grep -c 'PRODUCTION' <<<"$o")" 1 "verify-step.sh refuses a URL that mentions the production project"
 o="$(mig "$(url $DB)" DRY_RUN=1 EXPECT_NONE=1)"; ok "$(grep -c '^No pending migrations' <<<"$o")" 1 "after 0053: nothing pending"
 
 echo "== 3. End state"

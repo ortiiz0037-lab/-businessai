@@ -1,12 +1,12 @@
 # Programador (tareas automáticas) — borrador 0048
 
 Estado: **implementado y probado en local; no activado en ningún entorno.** El borrador
-`supabase/drafts/0048_scheduler.sql` no está en `supabase/migrations/` ni en ningún script de Staging o Production.
+`supabase/migrations/0048_scheduler.sql` lleva `STAGING-GATE` (Staging solo con `staging:migrate-0048`) y no está en el plan de Production.
 Activarlo es una decisión del propietario (§4).
 
 ## 0. Controles y facturas vencidas — borrador 0050 (prevalece sobre el texto de abajo)
 
-Estado: **en local, sin commit; no aplicado en ningún entorno.** `supabase/drafts/0050_scheduler_controls.sql`
+Estado: **en local, sin commit; no aplicado en ningún entorno.** `supabase/migrations/0050_scheduler_controls.sql`
 (requiere 0048; rollback `0050_rollback.sql`, que restaura el `scheduler_run` de 0048 y deja las facturas ya vencidas
 en su estado real).
 

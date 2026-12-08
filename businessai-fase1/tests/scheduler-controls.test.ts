@@ -6,7 +6,7 @@ const run = (p: Partial<RunRow>): RunRow => ({ id: Math.random(), job: 'invoices
 
 describe('scheduler controls (draft 0050)', () => {
   it('company jobs match the database switch list', () => {
-    const sql = readFileSync('supabase/drafts/0050_scheduler_controls.sql', 'utf8')
+    const sql = readFileSync('supabase/migrations/0050_scheduler_controls.sql', 'utf8')
     for (const j of COMPANY_JOBS) expect(sql).toContain(`'${j}'`)
     expect(isCompanyJob('wf_meal_sweep')).toBe(false)
     expect(isCompanyJob('reminder_send')).toBe(false)

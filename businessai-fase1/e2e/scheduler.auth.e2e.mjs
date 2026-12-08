@@ -10,7 +10,7 @@
  *   - no payment, bill payment or expense entry is created.
  *
  *   npm run build && PSQL=… DB=ba_e2e_sched bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_sched -f supabase/drafts/0048_scheduler.sql
+ *   psql … -d ba_e2e_sched -f supabase/migrations/0048_scheduler.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_sched node e2e/scheduler.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

@@ -12,7 +12,7 @@
  *   - no payment, bill payment, payroll run or membership is created.
  *
  *   npm run build && PSQL=… DB=ba_e2e_ops bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_ops -f supabase/drafts/0046_assistant_action_kinds.sql -f supabase/drafts/0047_assistant_writes.sql -f supabase/drafts/0049_assistant_operations.sql
+ *   psql … -d ba_e2e_ops -f supabase/migrations/0046_assistant_action_kinds.sql -f supabase/migrations/0047_assistant_writes.sql -f supabase/migrations/0049_assistant_operations.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_ops node e2e/assistant-operations.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

@@ -15,7 +15,7 @@
  *                                  NEVER an action; only prepare_operation (a link to the screen).
  * Level 5 therefore has no ActionLevel on purpose: it cannot be registered.
  *
- * The database is the authority (draft 0046, supabase/drafts/: public.assistant_action_kinds gives each kind its
+ * The database is the authority (draft 0046, supabase/migrations/, gated by STAGING-GATE: public.assistant_action_kinds gives each kind its
  * level and the permissions assistant_propose requires; until it is applied, 0041 enforces the same values with
  * its fixed list); this registry must declare the same values — tests/assistant-actions.test.ts checks it.
  */

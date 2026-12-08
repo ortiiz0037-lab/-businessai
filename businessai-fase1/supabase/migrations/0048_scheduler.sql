@@ -1,6 +1,6 @@
 -- 0048 — Scheduler: the periodic jobs that until now ran only when someone pressed a button.
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- LOCAL DRAFT (supabase/drafts/): no Staging or Production script applies it. Requires 0001–0045.
+-- DRAFT (gated by STAGING-GATE): Staging applies it only when approved; never Production. Requires 0001–0045.
 --
 -- What it adds
 --   * public.scheduler_run(): one pass of every periodic job, for the scheduler only (service_role / the
@@ -20,7 +20,10 @@
 --     ba_private.recurring_generate_core so the scheduler can run it without a user.
 --
 -- Money: nothing here approves, pays, records payments or posts to the ledger.
--- Rollback: supabase/drafts/0048_rollback.sql.
+-- Rollback: supabase/rollback/0048_rollback.sql.
+
+begin;
+set local lock_timeout = '5s';
 
 create schema if not exists ba_private;
 
@@ -263,3 +266,5 @@ do $$ begin
     raise exception 'BA0048 self-check: automatic reminder sending must start OFF';
   end if;
 end $$;
+
+commit;

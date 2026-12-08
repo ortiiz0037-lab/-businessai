@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0049 · Assistant actions for inventory, workforce and payables
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Requires 0046 (assistant_action_kinds) and 0047 (levels write /
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (gated by STAGING-GATE). Requires 0046 (assistant_action_kinds) and 0047 (levels write /
 -- important enabled in assistant_propose). Tested only on local databases (supabase/tests/local, scenario 59).
 --
 -- New kinds (module · level · every permission needed to PROPOSE; the database function each action calls
@@ -17,7 +17,7 @@
 --   payables_vendor_create     payables   write  payables.create     a vendor (no bank details)
 --   payables_vendor_update     payables   write  payables.manage     vendor contact data (no bank details)
 -- Level 5 stays screen-only: no kind approves, pays, receives goods, closes payroll, changes pay or deletes.
--- Rollback: supabase/drafts/0049_rollback.sql (refuses while actions of these kinds exist).
+-- Rollback: supabase/rollback/0049_rollback.sql (refuses while actions of these kinds exist).
 -- =====================================================================
 
 begin;

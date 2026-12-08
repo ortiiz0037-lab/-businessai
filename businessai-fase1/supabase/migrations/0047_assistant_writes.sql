@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0047 · Assistant levels 3 (write) and 4 (important) — global assistant, Phases 3 and 4
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Kept in supabase/drafts/ (not supabase/migrations/) so that no
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (promoted to supabase/migrations/, gated by STAGING-GATE). Earlier kept in supabase/drafts/ so that no
 -- Staging or Production script can see it; tested only on local databases (supabase/tests/local, scenario 56).
 -- Requires 0046 (assistant_action_kinds) and 0015 (document lifecycle).
 --
@@ -26,7 +26,7 @@
 --   document_email         documents  important  documents.view + documents.edit
 -- And public.document_emails: the log of documents sent by e-mail (from the document screen or the
 -- assistant), readable with documents.view, written only through document_email_start / _finish.
--- Rollback: supabase/drafts/0047_rollback.sql (refuses while rows of 0047 exist).
+-- Rollback: supabase/rollback/0047_rollback.sql (refuses while rows of 0047 exist).
 -- =====================================================================
 
 begin;

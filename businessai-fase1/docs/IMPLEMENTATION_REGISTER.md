@@ -112,7 +112,7 @@ Plan completo y bloqueos: `docs/LAUNCH_VALIDATION.md`. Plan de Staging: `docs/ST
 |---|---|---|
 | Asistente con proveedor real en Staging / Production | `ANTHROPIC_API_KEY` y `ASSISTANT_SERVER_KEYS` en Vercel (Preview / Production) | Propietario |
 | Clave del asistente en Staging (`stg1`) | Resultado de la verificación desde el iPad de que los primeros 32 bytes coinciden (el valor guardado tiene 34 bytes, sobran `f2e2`). Ningún UPDATE sin autorización | Propietario |
-| Fases 3 / 4 y correo de documentos en Staging | Aplicar `0046` y `0047` (hoy en `supabase/drafts/`) — y antes 0037–0045, pendientes de autorización | Propietario (autorización) |
+| Fases 3 / 4 y correo de documentos en Staging | Aplicar `0046` y `0047` (en `supabase/migrations/` con `STAGING-GATE` desde E3) — y antes 0037–0045, pendientes de autorización | Propietario (autorización) |
 | Envío real de correo | `RESEND_API_KEY` y `EMAIL_FROM` con dominio verificado (`mail.mybusinessai.site`: registros DNS y clave) | Propietario |
 | Voz con hardware real | Prueba con micrófono y altavoz reales (Safari iPhone / iPad, Chrome); el filtro de eco solo está probado con voz simulada | Propietario (dispositivos) |
 | Pruebas RLS contra Supabase (5 archivos, 51 pruebas omitidas) | Proyecto de pruebas con `SUPABASE_TEST_*` (URL y claves de usuarios de prueba) | Propietario |
@@ -125,7 +125,7 @@ Plan completo y bloqueos: `docs/LAUNCH_VALIDATION.md`. Plan de Staging: `docs/ST
 | Decisión | Opciones / recomendación |
 |---|---|
 | Commit y push de esta ronda | Recomendado: un commit en la rama del PR #1 tras revisar este registro. No se hace sin autorización |
-| Promover `0046` + `0047` + `0048` de `supabase/drafts/` a `supabase/migrations/` | Recomendado después de aplicar 0037–0045 en Staging y validar allí; ambos tienen rollback probado |
+| Promover `0046` … `0053` de `supabase/drafts/` a `supabase/migrations/` (E3: preparado en local) | Recomendado después de aplicar 0037–0045 en Staging y validar allí; ambos tienen rollback probado |
 | Vulnerabilidades solo de desarrollo | Revisado sin aplicar: `npm audit fix` cambiaría **solo `package-lock.json`**, dos dependencias transitivas de ESLint: `cross-spawn` 7.0.6 → 7.1.2 (avisos críticos que afectan a Windows) y `minimatch` 11.0.9 → 11.0.10 (baja). `package.json` no cambia; producción: 0 vulnerabilidades. Riesgo bajo (versiones de parche / menor). Recomendado en un commit aparte con `npm ci && npm run lint` |
 | Activar el programador | Promover 0048, definir `CRON_SECRET` y `SUPABASE_SERVICE_ROLE_KEY`, y programar la llamada (Vercel Cron en `vercel.json` o pg_cron): pasos en `docs/SCHEDULER.md` §4. No se añadió `crons` a `vercel.json` porque cambia el despliegue |
 | MFA (doble factor) | Implementado y revisado (borrador 0052, `docs/MFA.md`). Falta: aplicar 0052, decidir si es obligatorio para dueños / administradores y si se añaden códigos de recuperación o un segundo dispositivo |

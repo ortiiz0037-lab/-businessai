@@ -187,7 +187,7 @@ describe('staging.yml: what each label runs', () => {
     // the apply only runs when the dry run lists exactly the approved list; then each migration is checked read-only
     expect(yml).toContain('STOP: the dry run does not list exactly 0015…0035; nothing applied')
     expect(yml).toContain("PGOPTIONS='-c default_transaction_read_only=on'")
-    expect(yml).toContain('supabase/inspect/inspect_migration_state.sql')
+    expect(yml).toContain('supabase/inspect/inspect_migration_state_staging.sql')
     // the migrate guard (pinned staging ref, production refused) applies to it too: it runs for MODE == migrate
     expect(yml).toMatch(/name: "M\. Migrate guard[^\n]*\n\s+if: env\.MODE == 'migrate'/)
     expect(yml).toContain('MODULE_DRAFTS does not match ORDER after 0014a_permissions')
@@ -222,10 +222,14 @@ describe('staging.yml: what each label runs', () => {
     expect(v).not.toMatch(/^\s*commit\b/im)
   })
 
-  it('staging:migrate-0037 … 0045: one pinned draft per label, migrate mode only, later drafts must stay held', () => {
-    const order = /ORDER=\(([\s\S]*?)\)/.exec(readFileSync(new URL('../scripts/staging/apply-migrations.sh', import.meta.url), 'utf8'))![1].match(/\d{4}[a-z]?_[a-z0-9_]+/g)!
+  it('staging:migrate-0037 … 0053: one pinned draft per label, migrate mode only, later drafts must stay held', () => {
+    // the Staging order, as the guard reads it: ORDER (also Production's plan) then STAGING_ONLY
+    const src = readFileSync(new URL('../scripts/staging/apply-migrations.sh', import.meta.url), 'utf8')
+    const order = [/\nORDER=\(([\s\S]*?)\n\)/, /\nSTAGING_ONLY=\(([\s\S]*?)\n\)/].flatMap((re) => re.exec(src)![1].match(/\d{4}[a-z]?_[a-z0-9_]+/g)!)
+    expect(yml).toContain(`order=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' scripts/staging/apply-migrations.sh | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')`)
     const drafts = order.slice(order.indexOf('0037_studio_branches'))
-    expect(drafts.at(-1)).toBe('0045_platform_stabilization')
+    expect(drafts.at(-1)).toBe('0053_definer_helper_scope')
+    expect(drafts).toHaveLength(17)
     for (const d of drafts) {
       const label = `staging:migrate-${d.slice(0, 4)}`
       expect(flags(label), label).toEqual({ MODE: 'migrate', DO_MIGRATIONS: true, DO_STRIPE: false, DO_VERCEL: false, DO_TESTS: false, DO_PREVIEW_SUPABASE: false })
@@ -236,15 +240,19 @@ describe('staging.yml: what each label runs', () => {
       expect(existsSync(new URL(`../supabase/rollback/${d.slice(0, 4)}_rollback.sql`, import.meta.url)), d).toBe(true)
     }
     // anything else approves nothing and is not a single-draft run (the name never comes from the label text)
-    for (const l of ['staging:migrate-0046', 'staging:migrate-0037_studio_branches', 'staging:migrate-0045,0046', 'staging:run'])
+    for (const l of ['staging:migrate-0054', 'staging:migrate-0037_studio_branches', 'staging:migrate-0046_assistant_action_kinds', 'staging:migrate-0045,0046', 'staging:migrate-0046,0047', 'staging:run'])
       expect([evalFor('SINGLE_RUN', l), evalFor('SINGLE_DRAFT', l)], l).toEqual([false, ''])
-    expect(yml).not.toContain("github.event.label.name == 'staging:migrate-0046'")
+    expect(yml).not.toContain("github.event.label.name == 'staging:migrate-0054'")
+    // each label pins a different draft: no label can approve two
+    expect(new Set(drafts.map((d) => evalFor('SINGLE_DRAFT', `staging:migrate-${d.slice(0, 4)}`))).size).toBe(drafts.length)
     // the shell of the guard: the drafts after the approved one, taken from ORDER
     const laterLine = /\n\s+(later=\$\(sed [^\n]+)\n/.exec(yml)![1]
     const later = (d: string) => execFileSync('bash', ['-c', `order="$(printf '%s\\n' ${order.join(' ')})"; SINGLE_DRAFT=${d}; ${laterLine}; printf '%s' "$later"`]).toString()
     expect(later('0037_studio_branches')).toBe(drafts.slice(1).join(' '))
-    expect(later('0044_pos')).toBe('0045_platform_stabilization')
-    expect(later('0045_platform_stabilization')).toBe('')
+    expect(later('0044_pos')).toBe(drafts.slice(drafts.indexOf('0045_platform_stabilization')).join(' '))
+    expect(later('0046_assistant_action_kinds')).toBe('0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope')
+    expect(later('0052_mfa')).toBe('0053_definer_helper_scope')
+    expect(later('0053_definer_helper_scope')).toBe('')
     // the apply stops unless the dry run holds exactly those later drafts
     const heldLine = /\n\s+(held="\$\(grep '\^Held'[^\n]+)\n/.exec(yml)![1]
     const held = (plan: string) => execFileSync('bash', ['-c', `${heldLine}; printf '%s' "$held"`], { env: { ...process.env, plan } }).toString()
@@ -343,7 +351,7 @@ describe('staging.yml ignores the staging:test label', () => {
 
 describe('migrations: order, identifiers and transactions (apply-migrations.sh)', () => {
   const script = readFileSync(new URL('../scripts/staging/apply-migrations.sh', import.meta.url), 'utf8')
-  const order = /\nORDER=\(\n([\s\S]*?)\n\)/.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean)
+  const order = [/\nORDER=\(\n([\s\S]*?)\n\)/, /\nSTAGING_ONLY=\(\n([\s\S]*?)\n\)/].flatMap((re) => re.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean))
   const dir = new URL('../supabase/migrations/', import.meta.url)
   const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).map((f) => f.replace(/\.sql$/, '')).sort()
   const sql = (name: string) => readFileSync(new URL(`${name}.sql`, dir), 'utf8')
@@ -355,6 +363,16 @@ describe('migrations: order, identifiers and transactions (apply-migrations.sh)'
   it('ORDER lists every migration file exactly once, and nothing else', () => {
     expect([...order].sort()).toEqual(files)
     expect(new Set(order).size).toBe(order.length)
+  })
+  it('the ORDER block (Production\'s plan, read by scripts/production/lib.sh) ends at 0045; 0046 … only in STAGING_ONLY, appended at run time', () => {
+    const prodBlock = /\nORDER=\(\n([\s\S]*?)\n\)/.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean)
+    expect(prodBlock.at(-1)).toBe('0045_platform_stabilization')
+    expect(prodBlock.some((n) => n >= '0046')).toBe(false)
+    const only = /\nSTAGING_ONLY=\(\n([\s\S]*?)\n\)/.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean)
+    expect(only).toEqual(['0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler', '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa', '0053_definer_helper_scope'])
+    for (const n of only) expect(sql(n), n).toMatch(/^-- STAGING-GATE: approval required/m)
+    expect(script).toMatch(/\n\)\nORDER\+=\("\$\{STAGING_ONLY\[@\]\}"\)\n/)
+    expect(script.indexOf('ORDER+=("${STAGING_ONLY[@]}")')).toBeLessThan(script.indexOf('for name in "${ORDER[@]}"'))
   })
   it('0014a_permissions is recognised and runs right after 0011', () => {
     expect(order).toContain('0014a_permissions')
@@ -536,7 +554,28 @@ describe('R3: storage.objects policies that could reach the company buckets', ()
 })
 
 describe('read-only Production inspections (0007 preview, migration state, 0010 impact)', () => {
-  const files = ['inspect_0007_preview.sql', 'inspect_migration_state.sql', 'inspect_0010_impact.sql', 'inspect_storage_policies.sql']
+  const files = ['inspect_0007_preview.sql', 'inspect_migration_state.sql', 'inspect_migration_state_staging.sql', 'inspect_0010_impact.sql', 'inspect_storage_policies.sql']
+  it('the Staging copy of the migration-state inspection is EXACTLY the Production file plus three detections (0005, 0040, 0041)', () => {
+    const prod = readFileSync(new URL('../supabase/inspect/inspect_migration_state.sql', import.meta.url), 'utf8')
+    const stg = readFileSync(new URL('../supabase/inspect/inspect_migration_state_staging.sql', import.meta.url), 'utf8')
+    const header = stg.slice(0, stg.indexOf('-- =====')); expect(header).toMatch(/^-- STAGING copy of inspect_migration_state\.sql/)
+    const edits: [string, string][] = [
+      ["policyname like 'ba\\_%') as ba_table,", "policyname like 'ba\\_%'\n       and policyname <> 'ba_mfa_required') as ba_table,  -- 0052's RESTRICTIVE MFA policy is not a 0005 policy"],
+      ["    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_payment_voucher%') as k_assistant_finance,\n",
+       "    -- (0046 replaces that check with a foreign key to assistant_action_kinds; its self-check requires the\n    --  0040 kinds there, so the 0046 foreign key also means 0040 is applied)\n    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_payment_voucher%') as k_assistant_finance,\n    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions')) as k_action_kinds_fk,\n"],
+      ["    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%') as k_studio_edit,",
+       "    (exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%')\n     or exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions'))) as k_studio_edit,  -- or 0046's kinds table (see 0040)"],
+      ["    case when k_assistant_finance then 'applied' else 'not applied' end,\n    format('assistant_actions_kind_check includes studio_payment_voucher=%s', k_assistant_finance)\n",
+       "    case when k_assistant_finance or k_action_kinds_fk then 'applied' else 'not applied' end,\n    format('assistant_actions_kind_check includes studio_payment_voucher=%s', k_assistant_finance)\n      || case when k_action_kinds_fk then ' (kinds table of 0046 in place)' else '' end\n"],
+    ]
+    let expected = prod
+    for (const [a, b] of edits) { expect(expected.split(a), a).toHaveLength(2); expected = expected.replace(a, b) }
+    expect(stg.slice(header.length)).toBe(expected)
+    // Production tooling keeps the Production file; only the Staging workflow uses the copy
+    expect(readFileSync(new URL('../../.github/workflows/staging.yml', import.meta.url), 'utf8')).toContain('-f supabase/inspect/inspect_migration_state_staging.sql')
+    for (const f of ['inspect.sh', 'migrate.sh', 'backup.sh', 'rehearse-local.sh', 'rehearse-phase1.sh', 'lib.sh'])
+      expect(readFileSync(new URL(`../scripts/production/${f}`, import.meta.url), 'utf8'), f).not.toContain('inspect_migration_state_staging')
+  })
   for (const f of files) {
     it(`${f} is a single read-only SELECT (no writes, DDL or transaction control)`, () => {
       const code = readFileSync(new URL(`../supabase/inspect/${f}`, import.meta.url), 'utf8')

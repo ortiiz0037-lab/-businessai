@@ -11,7 +11,7 @@
  *
  *   npm run build && PSQL=… DB=ba_e2e_int bash e2e/local-stack/db.sh
  *   for d in 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger; do
- *     psql … -d ba_e2e_int -f supabase/drafts/$d.sql; done
+ *     psql … -d ba_e2e_int -f supabase/migrations/$d.sql; done
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_int node e2e/platform-integration.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

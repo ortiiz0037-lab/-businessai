@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0052 · Two-factor authentication (TOTP) enforced in the database
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Requires 0014a (permission helpers) and Supabase Auth's MFA tables
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (gated by STAGING-GATE). Requires 0014a (permission helpers) and Supabase Auth's MFA tables
 -- (auth.mfa_factors, present in every Supabase project; the local shim mirrors the columns used here).
 -- Tested only on local databases (supabase/tests/local/136_mfa.test.sql, scenario 63).
 --
@@ -16,6 +16,7 @@
 -- leaving a company, account deletion, company creation, invitations, employee link, payables_role, wf_is_self),
 -- and a RESTRICTIVE policy ba_mfa_required on every company/user table as defence in depth.
 begin;
+set local lock_timeout = '5s';
 
 do $$ begin
   if to_regprocedure('public.has_permission(uuid, text)') is null or to_regprocedure('public.is_company_member(uuid)') is null

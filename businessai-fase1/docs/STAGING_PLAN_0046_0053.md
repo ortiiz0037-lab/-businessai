@@ -9,8 +9,8 @@ Cada paso necesita la autorización escrita del propietario. Production (`rugqcu
 | | Estado |
 |---|---|
 | Staging | 0001–0045 aplicadas (0045: Staging #48, run 44214925217). `ba_meta.applied_migrations` = **43** filas. Matriz `role_permissions` = **153**. |
-| Borradores | `supabase/drafts/0046…0053` + sus rollbacks. Ningún script de Staging ni de Production los ve. |
-| Ensayo local | `scripts/staging/rehearse-0046-0053.sh` (`npm run staging:rehearse:0046`) → **83 aprobadas, 0 fallidas** (ver §6). |
+| Migraciones | `supabase/migrations/0046…0053` + `supabase/rollback/0046…0053_rollback.sql` (promovidas en E3, ver §2). Todas llevan `STAGING-GATE`: Staging no aplica ninguna sin su etiqueta; el plan de Production termina en 0045 (`PROD_LAST`). |
+| Ensayo local | `scripts/staging/rehearse-0046-0053.sh` (`npm run staging:rehearse:0046`) → **131 aprobadas, 0 fallidas** con la promoción de E3 (ver §6). |
 | Arnés SQL | `npm run test:db`: escenarios 62 (cadena 0046–0051 + rollbacks), 63 (0052) y 64 (0053). |
 
 ## 1. Orden exacto y dependencias
@@ -47,16 +47,32 @@ mantener un único orden. 0053 corrige un defecto de seguridad: si el propietari
 ## 2. Precondiciones (todas antes del paso 1)
 
 1. **Autorización escrita por migración**, una por ejecución y en el orden de §1.
-2. **Commit de promoción** (no hecho; requiere autorización para commit/push). Contenido exacto, el mismo que
-   simula el ensayo:
-   - mover `supabase/drafts/00NN_*.sql` → `supabase/migrations/` y `00NN_rollback.sql` → `supabase/rollback/`;
-   - añadir los ocho nombres a `ORDER` en `scripts/staging/apply-migrations.sh`, después de `0045_platform_stabilization`;
-   - añadir las etiquetas `staging:migrate-0046` … `staging:migrate-0053` a `.github/workflows/staging.yml`
-     (las mismas cuatro listas que 0037–0045: condición del job, `MODE`, `DO_STRIPE/DO_VERCEL/DO_TESTS` apagados,
-     `SINGLE_RUN` y `SINGLE_DRAFT` con el nombre exacto);
-   - añadir los ocho casos a `scripts/staging/verify-step.sh` (matriz 153 + los objetos de la tabla del ensayo);
-   - en `supabase/tests/local/run.sh`, cambiar las comprobaciones «0046–0053 no están en ningún script» por
-     «están en ORDER y en migrations», como se hizo con 0037–0045 (escenarios 62–64).
+2. **Commit de promoción (E3): preparado y verificado en local, SIN commit ni push** (requiere autorización). Contenido:
+   - `supabase/drafts/00NN_*.sql` → `supabase/migrations/`, `00NN_rollback.sql` → `supabase/rollback/`; `supabase/drafts/` desaparece;
+   - los ocho nombres en un bloque **`STAGING_ONLY=( … )`** de `scripts/staging/apply-migrations.sh`, añadido a `ORDER`
+     al ejecutarse (`ORDER+=("${STAGING_ONLY[@]}")`). El bloque `ORDER=( … )` sigue terminando en 0045 y es lo único que
+     lee el plan de Production (`scripts/production/lib.sh`, **sin cambios**): Production sigue con sus 39 migraciones;
+   - etiquetas `staging:migrate-0046` … `staging:migrate-0053` en `.github/workflows/staging.yml` (condición del job,
+     `MODE`, `DO_STRIPE/DO_VERCEL/DO_TESTS` apagados, `SINGLE_RUN`, `SINGLE_DRAFT` con el nombre exacto); su guarda lee
+     `ORDER` y `STAGING_ONLY`;
+   - los ocho casos en `scripts/staging/verify-step.sh` (matriz 153, objetos, nada posterior registrado, programador
+     apagado, `ba_mfa_required` en cada tabla, 12 ayudantes sin `anon`);
+   - **`supabase/inspect/inspect_migration_state_staging.sql`** (nuevo, solo Staging): copia de la consulta de Production
+     con tres detecciones corregidas. **Hallado por el ensayo:** con la consulta de Production, después de 0046 Staging
+     vería 0040 «not applied» y 0041 «PARTIAL» (0046 sustituye la comprobación de tipos por una clave foránea), y después
+     de 0052 vería 0005 «PARTIAL» (cuenta la política `ba_mfa_required`); el paso `1·verify` fallaría justo después de
+     aplicar 0046. Solo el paso `1·verify` de Staging y el ensayo usan la copia; Production sigue con
+     `inspect_migration_state.sql` **sin cambios**. Una prueba exige que la copia sea exactamente el archivo de Production
+     más esos tres cambios, y la salida es idéntica en la base vacía y tras cada migración 0001→0045 (43/43 estados);
+   - **hallado por los tests** — 0048 no tenía `begin;`/`commit;` (un fallo a mitad dejaría un estado parcial): ahora es
+     una transacción; 0048, 0052 y 0053 llevan `set local lock_timeout = '5s'` como el resto; los rollbacks de 0048 y
+     0049 también son una transacción;
+   - `supabase/tests/local/run.sh`, `tests/staging-scripts.test.ts`, `tests/migrations-sequence.test.ts`,
+     `tests/assistant-actions.test.ts`, `tests/scheduler-controls.test.ts`, `.github/workflows/e2e-auth.yml` (solo rutas:
+     la base de cada suite sigue siendo `ORDER`, hasta 0045, y cada suite añade sus migraciones como antes) y rutas en
+     comentarios y documentación.
+   - **Production intacto:** ningún archivo de `scripts/production/`, ni `inspect_migration_state.sql`, ni ningún
+     workflow `production-*.yml` cambia.
 3. **Ya corregido en esta rama** (necesario para que la promoción funcione; ver §7): cabecera `STAGING-GATE` de 0048,
    `verify_after_migrations.sql` y `verify_0014a.sql` compatibles con la política restrictiva de 0052.
 4. **Verde con el commit a usar:** CI, `e2e-auth.yml` (30 suites; todas con 0053), `npm run test:db` y
@@ -81,10 +97,20 @@ mantener un único orden. 0053 corrige un defecto de seguridad: si el propietari
 
 ## 4. Ejecución, paso a paso
 
-**Antes:** etiqueta `staging:check` (solo lectura). Salida esperada exacta tras la promoción:
-`No pending migrations.` · `Held (draft not approved …): 0046_assistant_action_kinds 0047_assistant_writes
-0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope` · 43 filas `✓` ·
-`verify_after_migrations: 10,0,2,0,f,0,2,3,t,t,t,` · `verify_0014a: OK`.
+**Antes:** etiqueta `staging:check` (solo lectura: `DRY_RUN=1 VERIFY_0014A=1`). Salida esperada exacta tras la
+promoción: `Environment marker: staging` · `No pending migrations.` · `Held (draft not approved …): 0046_assistant_action_kinds 0047_assistant_writes
+0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope` ·
+las 16 políticas de Storage · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.`
+`staging:check` **no** imprime el número de registros, la matriz `role_permissions` ni `verify_after_migrations`
+(eso lo hace el paso `1·verify`, solo en modo `migrate`). «No pending» sin `~ … changed` sí prueba que las 43
+migraciones de `ORDER` están registradas con el mismo SHA-256. El número exacto de registros (43) lo confirma el
+respaldo de §3 (`expect_applied=43`); la matriz (153), el primer `verify-step` (0046).
+
+**Resultado real (E1, 2026-12-08, Staging run #95, `47969482896`, commit 68183b1, antes de la promoción):**
+`Environment marker: staging` · `No pending migrations.` · sin `Held` ni `~ changed` · 16 políticas de Storage
+(incluidas las 3 de `Banking-evidence`) · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.` Preview aislada en
+Staging (variables propias, no compartidas con Production; `/login` 200); Auth: 27 usuarios confirmados. Stripe y
+Vercel: solo plan (nada escrito).
 Cualquier `~ <migración> changed since it was applied` o una migración ≤ 0045 en `Pending` = **parar**.
 
 **Cada paso** (etiqueta `staging:migrate-00NN`, nunca «Run workflow» manual):

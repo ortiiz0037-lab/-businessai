@@ -2,7 +2,7 @@
 
 ## Asistente global · Operaciones: inventario, Workforce y cuentas por pagar (borrador 0049; prevalece sobre el texto de abajo)
 
-Estado: **en local, sin commit**. Depende de `supabase/drafts/0049_assistant_operations.sql` (requiere 0046 y 0047;
+Estado: **en local, sin commit**. Depende de `supabase/migrations/0049_assistant_operations.sql` (STAGING-GATE) (requiere 0046 y 0047;
 no está en `supabase/migrations/` ni en ningún script de Staging o Production). Rollback: `0049_rollback.sql`, que se
 niega mientras existan acciones de estos tipos. La app ofrece cada herramienta **solo** si su tipo está habilitado en
 la base de datos (`assistant_enabled_kinds()`), si el plan permite escrituras y si el usuario tiene el permiso.
@@ -29,12 +29,12 @@ idéntico y su negativa, suites 130 y 132 con 0049); E2E con navegador `npm run 
 
 ## Asistente global · Fases 3 y 4: escritura e importantes, correo de documentos y voz conversacional (prevalece sobre el texto de abajo)
 
-Estado: **en local, sin commit**. Todo depende del borrador `supabase/drafts/0047_assistant_writes.sql`
+Estado: **en local, sin commit**. Todo depende del borrador `supabase/migrations/0047_assistant_writes.sql` (STAGING-GATE)
 (fuera de `supabase/migrations/`; no se ha aplicado en Staging ni en Production). Sin 0047 la app se comporta
 exactamente como antes: `loadAccess` detecta la tabla `document_emails` (`features.assistantWrites`) y solo
 entonces ofrece las cinco herramientas nuevas y el panel de correo.
 
-**Borrador 0047** (rollback `supabase/drafts/0047_rollback.sql`, que se niega si ya hay acciones de nivel 3/4
+**Borrador 0047** (rollback `supabase/rollback/0047_rollback.sql`, que se niega si ya hay acciones de nivel 3/4
 o correos registrados):
 - `assistant_propose` habilita `write` (exige `target`, `before` y `after`, distintos) e `important` (exige
   `review`, caduca en 10 min y guarda `confirm_digest = sha256(payload)`).
@@ -113,7 +113,7 @@ Fase 2 en local, sin commit**.
 | `src/lib/assistant/tools.ts` | Fachada: reúne las herramientas (29 en la Fase 1, 39 con la Fase 2) en un orden FIJO (parte del prompt y de su caché) y todas las acciones en `ACTIONS`. |
 | `src/lib/assistant/actions.ts` | Contrato de una acción (`defineAction`: tipo, módulo, nivel, permisos, payload zod, `execute`) y el ejecutor genérico `runAction`. |
 | `src/lib/assistant/service.ts` | Reclama la acción con la firma del servidor, ejecuta la registrada para su tipo, guarda el progreso firmado y la completa. Mismos códigos de error que antes (`unknown_kind`, `invalid_payload`, …). |
-| `supabase/drafts/0046_assistant_action_kinds.sql` | **Borrador LOCAL** (fuera de `supabase/migrations/`: ningún script de Staging o Production lo ve). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/drafts/0046_rollback.sql`. |
+| `supabase/migrations/0046_assistant_action_kinds.sql` | **Borrador con `STAGING-GATE`** (Staging solo con `staging:migrate-0046`; no está en el plan de Production). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/rollback/0046_rollback.sql`. |
 
 Añadir una acción de un módulo = declararla con `defineAction` en su módulo, añadirla a `ACTIONS` y
 registrarla en `assistant_action_kinds` (migración). `tests/assistant-actions.test.ts` exige que todo tipo

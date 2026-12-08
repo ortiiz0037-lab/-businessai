@@ -2,6 +2,8 @@
 -- is claimed by a pass in progress (nothing is changed then). The run log is dropped (it only records passes);
 -- bills, reminders and events created by passes stay (they are the company's records).
 -- Roll back in reverse order: refuse while a later draft that builds on this one is still applied (nothing changed).
+begin;
+
 do $$ begin
   if to_regclass('public.scheduler_settings') is not null then
     raise exception 'BA0048 rollback: draft 0050 is still applied; roll it back first. Nothing was changed.';
@@ -61,3 +63,5 @@ begin
   return n;
 end $$;
 drop function if exists ba_private.recurring_generate_core(uuid);
+
+commit;

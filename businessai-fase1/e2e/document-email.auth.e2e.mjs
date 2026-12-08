@@ -11,7 +11,7 @@
  *   - drafts have no send panel; another company cannot start a send of this company's document.
  *
  *   npm run build && PSQL=… DB=ba_e2e_email bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_email -f supabase/drafts/0046_assistant_action_kinds.sql -f supabase/drafts/0047_assistant_writes.sql
+ *   psql … -d ba_e2e_email -f supabase/migrations/0046_assistant_action_kinds.sql -f supabase/migrations/0047_assistant_writes.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_email node e2e/document-email.auth.e2e.mjs
  */
 import { randomBytes, randomUUID } from 'node:crypto'

@@ -11,7 +11,9 @@ const MIG = 'supabase/migrations', RB = 'supabase/rollback'
 const files = readdirSync(MIG).filter((f) => f.endsWith('.sql')).sort()
 const names = files.map((f) => f.replace(/\.sql$/, ''))
 const num = (n: string) => n.split('_')[0]
-const order = (readFileSync('scripts/staging/apply-migrations.sh', 'utf8').match(/^ORDER=\(([\s\S]*?)^\)/m)?.[1] ?? '').split(/\s+/).filter((x) => /^\d{4}[a-z]?_/.test(x))
+// the Staging order: the ORDER block (also Production's plan, up to 0045) then the STAGING_ONLY block (0046 …)
+const applySrc = readFileSync('scripts/staging/apply-migrations.sh', 'utf8')
+const order = [/^ORDER=\(([\s\S]*?)^\)/m, /^STAGING_ONLY=\(([\s\S]*?)^\)/m].flatMap((re) => (applySrc.match(re)?.[1] ?? '').split(/\s+/).filter((x) => /^\d{4}[a-z]?_/.test(x)))
 const docs = readFileSync('docs/MIGRATIONS.md', 'utf8')
 const harness = readFileSync('supabase/tests/local/run.sh', 'utf8')
 const later = names.filter((n) => num(n) >= '0015')

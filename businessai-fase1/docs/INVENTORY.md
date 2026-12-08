@@ -89,7 +89,7 @@ y el libro mayor (0023) no tiene cuenta de inventario ni costo de ventas automá
 - **no** crea asientos ni un segundo sistema contable, y no cambia cómo Gastos contabiliza.
 
 **Inventario perpetuo contable — borrador 0051, en local, sin commit, APAGADO por defecto.**
-`supabase/drafts/0051_inventory_ledger.sql` (rollback `0051_rollback.sql`, que se niega si ya hay asientos de
+`supabase/migrations/0051_inventory_ledger.sql` (STAGING-GATE) (rollback `0051_rollback.sql`, que se niega si ya hay asientos de
 inventario). Lo activa en `/accounting/inventory` quien tenga `accounting.manage` y `accounting.post`, con casilla de
 confirmación y eligiendo la cuenta contrapartida del saldo inicial (capital, pasivo o activo):
 

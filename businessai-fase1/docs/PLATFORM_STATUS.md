@@ -7,8 +7,8 @@ cada «Hecho» para que pueda verificarse.
 Leyenda de estado:
 - **Hecho** — implementado y verificado en este entorno con las pruebas indicadas (SQL contra PostgreSQL 16 local,
   E2E con navegador real contra la pila local: PostgREST + Next.js + base real con RLS).
-- **Hecho (borrador)** — igual, pero depende de un borrador de base de datos (`supabase/drafts/0046–0053`) que aún
-  no es migración.
+- **Hecho (borrador)** — igual, pero depende de un borrador de base de datos (`supabase/migrations/0046–0053`, con
+  `STAGING-GATE`) que aún no está aplicado en ningún entorno.
 - **Dobles** — el código existe y se probó solo contra un doble local del proveedor; falta la cuenta real.
 - **Bloqueado** — falta algo externo (se indica qué). **Decisión** — requiere al propietario o al contador.
 - **No implementado** — fuera de lo construido hasta ahora.

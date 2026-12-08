@@ -12,9 +12,9 @@ import { ACTION_LEVELS, runAction, stillAllowed, type ActionContext } from '@/li
 const src = new URL('../src/', import.meta.url).pathname
 const modulesDir = join(src, 'lib/assistant/modules')
 const moduleSources = readdirSync(modulesDir).map((f) => readFileSync(join(modulesDir, f), 'utf8')).join('\n')
-const migration = readFileSync(new URL('../supabase/drafts/0046_assistant_action_kinds.sql', import.meta.url), 'utf8')
-const migration47 = readFileSync(new URL('../supabase/drafts/0047_assistant_writes.sql', import.meta.url), 'utf8')
-const migration49 = readFileSync(new URL('../supabase/drafts/0049_assistant_operations.sql', import.meta.url), 'utf8')
+const migration = readFileSync(new URL('../supabase/migrations/0046_assistant_action_kinds.sql', import.meta.url), 'utf8')
+const migration47 = readFileSync(new URL('../supabase/migrations/0047_assistant_writes.sql', import.meta.url), 'utf8')
+const migration49 = readFileSync(new URL('../supabase/migrations/0049_assistant_operations.sql', import.meta.url), 'utf8')
 
 /** (kind, module, level, permissions) seeded by 0046 and 0047 */
 const seeded = [...`${migration}\n${migration47}\n${migration49}`.matchAll(/\('([a-z_]+)',\s+'([a-z]+)',\s+'([a-z]+)',\s+array\[([^\]]+)\]\)/g)]

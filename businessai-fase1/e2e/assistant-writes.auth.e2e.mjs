@@ -13,7 +13,7 @@
  *   - no payment, ledger entry, payroll run or membership is created: the assistant never moves money.
  *
  *   npm run build && PSQL=… DB=ba_e2e_writes bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_writes -f supabase/drafts/0046_assistant_action_kinds.sql -f supabase/drafts/0047_assistant_writes.sql
+ *   psql … -d ba_e2e_writes -f supabase/migrations/0046_assistant_action_kinds.sql -f supabase/migrations/0047_assistant_writes.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_writes node e2e/assistant-writes.auth.e2e.mjs
  */
 import { randomBytes, randomUUID } from 'node:crypto'

@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0053 · Read helpers answer only within the caller's permissions
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Requires migrations up to 0045 (independent of 0046–0052).
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (gated by STAGING-GATE). Requires migrations up to 0045 (independent of 0046–0052).
 -- Tested only on local databases (supabase/tests/local/137_helper_scope.test.sql, scenario 64).
 --
 -- Defect fixed: twelve small SECURITY DEFINER helpers, executable by every signed-in user because policies and
@@ -21,6 +21,7 @@
 -- ba_private.pos_available (POS sale) reads the stock through ba_private.inv_on_hand directly: a cashier
 -- does not need inventory.view for the sale to check availability.
 begin;
+set local lock_timeout = '5s';
 
 do $$ begin
   if to_regprocedure('public.invoice_paid(uuid)') is null or to_regprocedure('public.bill_status(uuid)') is null

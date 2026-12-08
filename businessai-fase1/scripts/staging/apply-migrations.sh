@@ -105,6 +105,20 @@ ORDER=(
   0044_pos
   0045_platform_stabilization
 )
+# Staging-only migrations (each gated by STAGING-GATE: applied only with its own staging:migrate-00NN label).
+# They are NOT part of the Production plan: scripts/production/lib.sh (prod_order) reads only the ORDER=( … )
+# block above, which ends at 0045. Staging tooling reads both blocks (ORDER, then STAGING_ONLY).
+STAGING_ONLY=(
+  0046_assistant_action_kinds
+  0047_assistant_writes
+  0048_scheduler
+  0049_assistant_operations
+  0050_scheduler_controls
+  0051_inventory_ledger
+  0052_mfa
+  0053_definer_helper_scope
+)
+ORDER+=("${STAGING_ONLY[@]}")
 EXPECTED_VERIFY="10,0,2,0,f,0,2,3,t,t,t,"
 
 die() { echo "ERROR: $*" >&2; exit 1; }

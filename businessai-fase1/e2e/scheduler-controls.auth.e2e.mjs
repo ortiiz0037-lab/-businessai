@@ -10,7 +10,7 @@
  *   - no console or server errors.
  *
  *   npm run build && PSQL=… DB=ba_e2e_ctl bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_ctl -f supabase/drafts/0048_scheduler.sql -f supabase/drafts/0050_scheduler_controls.sql
+ *   psql … -d ba_e2e_ctl -f supabase/migrations/0048_scheduler.sql -f supabase/migrations/0050_scheduler_controls.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_ctl node e2e/scheduler-controls.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

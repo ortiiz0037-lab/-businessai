@@ -10,7 +10,7 @@
  *   - it ends by itself after two listens without speech and on "para"; the microphone is released.
  *
  *   npm run build && PSQL=… DB=ba_e2e_voice bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_voice -f supabase/drafts/0046_assistant_action_kinds.sql -f supabase/drafts/0047_assistant_writes.sql
+ *   psql … -d ba_e2e_voice -f supabase/migrations/0046_assistant_action_kinds.sql -f supabase/migrations/0047_assistant_writes.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_voice node e2e/voice-conversation.auth.e2e.mjs
  */
 import { randomBytes } from 'node:crypto'

@@ -2,7 +2,7 @@
 -- BusinessAI · Migration 0051 · Perpetual inventory in the ledger (cost of sales) — OFF by default
 -- =====================================================================
 -- STAGING-GATE: approval required (scripts/staging/draft-gate.sh: applied only when named in APPROVED_DRAFTS)
--- STATUS: LOCAL DRAFT — NOT APPLIED ANYWHERE. Requires 0043 (inventory), 0044 (POS / journal sources) and 0023
+-- STATUS: DRAFT — NOT APPLIED ANYWHERE (gated by STAGING-GATE). Requires 0043 (inventory), 0044 (POS / journal sources) and 0023
 -- (ledger). Tested only on local databases (supabase/tests/local/135_inventory_ledger.test.sql, scenario 61).
 --
 -- Nothing changes for a company until someone with accounting.manage AND accounting.post turns it on, on screen
@@ -30,7 +30,7 @@
 --   * Purchases: vendor bills keep posting to their category's account. For merchandise, the company maps that
 --     expense category to the «Goods received not invoiced» account (screen /payables/categories), so receipt + bill
 --     net to zero there; the page says so. This draft does not change any category by itself.
--- Rollback: supabase/drafts/0051_rollback.sql (refuses while inventory entries exist).
+-- Rollback: supabase/rollback/0051_rollback.sql (refuses while inventory entries exist).
 -- =====================================================================
 
 begin;

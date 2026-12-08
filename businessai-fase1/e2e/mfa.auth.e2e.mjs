@@ -14,7 +14,7 @@
  *   - no console or server errors.
  *
  *   npm run build && PSQL=… DB=ba_e2e_mfa bash e2e/local-stack/db.sh
- *   psql … -d ba_e2e_mfa -f supabase/drafts/0052_mfa.sql
+ *   psql … -d ba_e2e_mfa -f supabase/migrations/0052_mfa.sql
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 DB=ba_e2e_mfa node e2e/mfa.auth.e2e.mjs
  */
 import { createHmac } from 'node:crypto'
