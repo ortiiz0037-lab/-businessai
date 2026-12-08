@@ -17,7 +17,7 @@ import type { AssistantStatus, ChatAction, ChatMessage, StreamEvent } from '@/li
 import type { TraceEntry } from '@/lib/assistant/engine'
 import type { Locale } from '@/lib/i18n/app'
 import { Icon } from '@/components/ui/icon'
-import { speak, stopSpeaking, usePushToTalk, VOICE_LANGS } from '@/components/assistant/voice'
+import { speak, stopSpeaking, useConversation, usePushToTalk, VOICE_LANGS, type ConversationNotice } from '@/components/assistant/voice'
 
 const INTERNAL = /(\/(?:dashboard|clients|documents|receivables|payments|payables|bank|finance|accounting|workforce|studio|billing|settings|assistant)(?:\/[\w\-/]*)?(?:\?[\w=&\-.%]*)?)/g
 const isInternal = (s: string) => /^\/(?:dashboard|clients|documents|receivables|payments|payables|bank|finance|accounting|workforce|studio|billing|settings|assistant)(?:\/[\w\-/]*)?(?:\?[\w=&\-.%]*)?$/.test(s)
@@ -73,21 +73,74 @@ function Sources({ tools, locale }: { tools: TraceEntry[]; locale: Locale }) {
   )
 }
 
-function ActionCard({ a, locale, onDecide, onRetry, busy }: { a: ChatAction; locale: Locale; onDecide: (id: string, d: 'confirm' | 'cancel') => void; onRetry: (id: string) => void; busy: boolean }) {
+const show = (v: unknown, empty: string) => (v === null || v === undefined || v === '' ? empty : typeof v === 'object' ? JSON.stringify(v) : String(v))
+
+/** Level 3: BEFORE / AFTER of every field that changes. */
+function BeforeAfter({ a, locale }: { a: ChatAction; locale: Locale }) {
+  const t = COPY[locale]
+  const keys = Object.keys(a.after ?? {})
+  if (!keys.length) return null
+  return (
+    <div className="mt-2 overflow-x-auto" data-testid="assistant-before-after">
+      <table className="w-full text-left text-xs">
+        <thead className="text-slate-400"><tr><th className="py-1 pr-2 font-medium"></th><th className="py-1 pr-2 font-medium">{t.before}</th><th className="py-1 font-medium">{t.after}</th></tr></thead>
+        <tbody>
+          {keys.map((k) => (
+            <tr key={k} className="border-t border-line/60">
+              <td className="py-1 pr-2 text-slate-400">{t.reviewLabels[k] ?? k}</td>
+              <td className="py-1 pr-2 text-slate-300 line-through decoration-slate-500/60">{show(a.before?.[k], t.emptyValue)}</td>
+              <td className="py-1 font-semibold text-fg">{show(a.after?.[k], t.emptyValue)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** Level 4: what goes out, exactly as proposed. */
+function Review({ a, locale }: { a: ChatAction; locale: Locale }) {
+  const t = COPY[locale]
+  const entries = Object.entries(a.review ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== '')
+  if (!entries.length) return null
+  return (
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" data-testid="assistant-review">
+      {entries.map(([k, v]) => [<dt key={`${k}-k`} className="text-slate-400">{t.reviewLabels[k] ?? k}</dt>, <dd key={`${k}-v`} className="break-words font-semibold text-fg">{show(v, t.emptyValue)}</dd>])}
+    </dl>
+  )
+}
+
+function minutesLeft(expires: string) { return Math.max(0, Math.ceil((Date.parse(expires) - Date.now()) / 60_000)) }
+
+function ActionCard({ a, locale, onDecide, onRetry, busy }: { a: ChatAction; locale: Locale; onDecide: (id: string, d: 'confirm' | 'cancel', digest?: string) => void; onRetry: (id: string) => void; busy: boolean }) {
   const t = COPY[locale]
   const open = a.status === 'proposed'   // an expired proposal is refused by the database (shown as expired)
   const stuck = a.status === 'confirmed' || a.status === 'executing'
-  const tone = a.status === 'executed' ? 'border-emerald-400/30 bg-emerald-400/[0.06]' : a.status === 'failed' ? 'border-red-400/30 bg-red-400/[0.06]' : 'border-electric/40 bg-electric/[0.07]'
+  const important = a.level === 'important'
+  const [reviewed, setReviewed] = useState(false)
+  const tone = a.status === 'executed' ? 'border-emerald-400/30 bg-emerald-400/[0.06]' : a.status === 'failed' ? 'border-red-400/30 bg-red-400/[0.06]'
+    : important && open ? 'border-amber-400/50 bg-amber-400/[0.07]' : 'border-electric/40 bg-electric/[0.07]'
+  const note = !open ? (t.statuses[a.status] ?? a.status) : important ? t.importantNote : a.level === 'write' ? t.writeNote : t.actionNote
   return (
-    <div className={`rounded-xl border p-3 ${tone}`} data-testid="assistant-action" data-status={a.status}>
-      <p className="eyebrow text-[10px]">{t.actionTitle} · {t.levels[a.level] ?? a.level}</p>
+    <div className={`rounded-xl border p-3 ${tone}`} data-testid="assistant-action" data-status={a.status} data-level={a.level}>
+      <p className="eyebrow text-[10px]">{t.actionTitle} · {t.levels[a.level] ?? a.level}{important && open ? ` · ${t.expiresIn(minutesLeft(a.expires_at))}` : ''}</p>
       <p className="mt-1 text-sm font-semibold text-fg">{a.summary}</p>
-      <p className="mt-1 text-xs text-slate-400">{open ? t.actionNote : (t.statuses[a.status] ?? a.status)}{a.error ? ` (${a.error})` : ''}</p>
+      {a.level === 'write' && <BeforeAfter a={a} locale={locale} />}
+      {(important || a.level === 'draft') && <Review a={a} locale={locale} />}
+      <p className="mt-1 text-xs text-slate-400">{note}{a.error ? ` (${a.error})` : ''}</p>
       {a.status === 'executed' && a.result?.link && isInternal(a.result.link) && <Link href={a.result.link} className="btn btn-secondary btn-sm mt-2">{t.openDraft}</Link>}
       {a.status === 'executed' && !!a.result?.missing?.length && <p className="mt-2 text-xs text-amber-300">{t.missing}: {a.result.missing.join(', ')}</p>}
+      {open && important && (
+        // reinforced confirmation: a deliberate tap on screen after ticking the review box; voice or text never confirms
+        <label className="mt-3 flex items-center gap-2 text-xs text-fg">
+          <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} data-testid="assistant-reviewed" />
+          {t.reviewed}
+        </label>
+      )}
       {open && (
         <div className="mt-3 flex gap-2">
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => onDecide(a.id, 'confirm')}>{t.confirm}</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy || (important && (!reviewed || !a.confirm_digest))}
+            onClick={() => onDecide(a.id, 'confirm', important ? a.confirm_digest ?? undefined : undefined)}>{important ? t.confirmImportant : t.confirm}</button>
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => onDecide(a.id, 'cancel')}>{t.cancel}</button>
         </div>
       )}
@@ -136,7 +189,12 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
   const [voiceLang, setVoiceLang] = useState<string>(locale === 'en' ? 'en-US' : 'es-PR')
   const [speakOn, setSpeakOn] = useState(false)
   const [state, setState] = useState(status)
-  const [askConsent, setAskConsent] = useState(false)
+  const [askConsent, setAskConsent] = useState<false | 'ptt' | 'conversation'>(false)
+  const [convNotice, setConvNotice] = useState<ConversationNotice | null>(null)
+  /** the hands-free conversation, when on, receives each answer to speak it (set below, used inside send) */
+  const convRef = useRef<{ phase: string; answer: (t: string) => void; failed: () => void } | null>(null)
+  const actionsRef = useRef(actions)
+  useEffect(() => { actionsRef.current = actions }, [actions])
   const abort = useRef<AbortController | null>(null)
   const decisionKeys = useRef(new Map<string, string>())
   const end = useRef<HTMLDivElement>(null)
@@ -191,11 +249,13 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
             finished = true
             setMessages(e.messages); setActions(e.actions)
             const last = e.messages[e.messages.length - 1]
-            if (speakOn && last?.role === 'assistant') speak(last.content, voiceLang)
+            const conv = convRef.current
+            if (conv && conv.phase === 'sending') conv.answer(last?.role === 'assistant' ? last.content : '')
+            else if (speakOn && last?.role === 'assistant') speak(last.content, voiceLang)
             setState((s) => (s ? { ...s, used: s.used + 1 } : s))
           } else if (e.type === 'error') {
             finished = true
-            setMessages((m) => m.filter((x) => x.id !== optimistic.id)); setText(body); fail(e)
+            setMessages((m) => m.filter((x) => x.id !== optimistic.id)); setText(body); fail(e); convRef.current?.failed()
           }
         }
       }
@@ -206,23 +266,37 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
         try { const { assistantLoad } = await import('@/app/actions/assistant'); const c = await assistantLoad(conversationId); if (c) { setMessages(c.messages); setActions(c.actions) } } catch { /* offline */ }
       }
       if (!ctl.signal.aborted) setError(t.providerError)
+      convRef.current?.failed()
     } finally {
       setPending(false); setLive({ text: '', tools: [], model: null }); abort.current = null
     }
   }, [pending, blocked, conversationId, pathname, onConversation, speakOn, voiceLang, fail, t])
 
-  const decide = (id: string, decision: 'confirm' | 'cancel') => startDecide(async () => {
+  const decide = (id: string, decision: 'confirm' | 'cancel', digest?: string) => startDecide(async () => {
     // one key per decision on this card: a repeated click or a retried request is answered the same (idempotent)
     const k = `${id}:${decision}`
     if (!decisionKeys.current.has(k)) decisionKeys.current.set(k, newKey())
-    const r = await assistantDecide({ actionId: id, decision, requestKey: decisionKeys.current.get(k)! })
+    const r = await assistantDecide({ actionId: id, decision, requestKey: decisionKeys.current.get(k)!, ...(digest ? { digest } : {}) })
     if (r.actions) setActions(r.actions)
+    setError(t.decideErrors[r.status] ?? null)
   })
   const retry = (id: string) => startDecide(async () => { const r = await assistantRetry({ actionId: id }); if (r.actions) setActions(r.actions) })
 
   const voice = usePushToTalk(voiceLang, (said, final) => { setText(said); if (final) input.current?.focus() })
   const downAt = useRef(0)
-  const startVoice = () => { if (!readConsent()) { setAskConsent(true); return false } voice.start(); return true }
+  const startVoice = () => { if (!readConsent()) { setAskConsent('ptt'); return false } voice.start(); return true }
+  const conv = useConversation(voiceLang, {
+    onSend: (said) => { if (pending || blocked) { convRef.current?.failed(); return } setText(said); void send(said) },
+    onPartial: (said) => setText(said),
+    // an open card makes a spoken "yes" a notice, never a message: actions are confirmed only by a tap
+    hasOpenActions: () => actionsRef.current.some((a) => a.status === 'proposed'),
+    onNotice: (n) => setConvNotice(n),
+  })
+  useEffect(() => { convRef.current = conv })
+  const startConversation = () => {
+    if (!readConsent()) { setAskConsent('conversation'); return }
+    setConvNotice(null); stopSpeaking(); conv.start()
+  }
 
   // proposed actions are shown after the answer of the turn that proposed them
   const actionsAfter = (m: ChatMessage, i: number) => {
@@ -287,12 +361,24 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
         {blocked && <p className="alert alert-warning mb-2 text-xs" role="status" data-testid="assistant-blocked">{blocked}</p>}
         {error && !blocked && <p className="alert alert-danger mb-2 text-xs" role="alert">{error}</p>}
         {voice.error && <p className="mb-2 text-xs text-amber-300" role="status">{t.voiceError}</p>}
+        {convNotice && conv.phase !== 'off' && convNotice === 'confirm_on_screen' && <p className="mb-2 text-xs text-amber-300" role="status" data-testid="voice-conversation-notice">{t.convNotice[convNotice]}</p>}
+        {convNotice && conv.phase === 'off' && <p className="mb-2 text-xs text-slate-400" role="status" data-testid="voice-conversation-notice">{t.convNotice[convNotice]}</p>}
+        {conv.phase !== 'off' && (
+          // visible whenever the microphone may be on; a tap over the spoken answer interrupts it
+          <div className={`mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${conv.phase === 'speaking' ? 'border-electric/50 bg-electric/10 text-blue-200' : 'border-red-400/50 bg-red-500/10 text-red-200'}`}
+            role="status" aria-live="polite" data-testid="voice-conversation-status" data-phase={conv.phase}
+            onClick={() => conv.interrupt()} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); if (conv.phase === 'speaking') conv.interrupt(); else conv.stop() } }} tabIndex={0}>
+            <span className={`h-2 w-2 shrink-0 rounded-full ${conv.phase === 'speaking' ? 'bg-blue-300' : 'animate-pulse bg-red-400'}`} aria-hidden />
+            <span className="flex-1">{t.convPhase[conv.phase]}</span>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); conv.stop(); setConvNotice(null) }} data-testid="voice-conversation-end">{t.convEnd}</button>
+          </div>
+        )}
         {askConsent && (
           <div className="mb-2 rounded-xl border border-line bg-app p-3 text-xs text-slate-300" role="dialog" aria-label={t.voiceConsentTitle} data-testid="voice-consent">
             <p className="font-semibold text-fg">{t.voiceConsentTitle}</p>
             <p className="mt-1">{t.voiceConsentText}</p>
             <div className="mt-2 flex gap-2">
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => { saveConsent(); setAskConsent(false); voice.start() }}>{t.voiceAccept}</button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => { const what = askConsent; saveConsent(); setAskConsent(false); if (what === 'conversation') startConversation(); else voice.start() }}>{t.voiceAccept}</button>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAskConsent(false)}>{t.voiceDecline}</button>
             </div>
           </div>
@@ -300,12 +386,21 @@ export function AssistantChat({ locale, status, initial, compact = false, onConv
         <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); send(text) }}>
           {voice.supported && (
             <button type="button" aria-label={voice.listening ? t.listening : t.voice} title={voice.listening ? t.listening : t.voice} aria-pressed={voice.listening}
-              disabled={!!blocked || pending}
+              disabled={!!blocked || pending || conv.phase !== 'off'}
+              data-testid="assistant-mic"
               className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition ${voice.listening ? 'border-red-400/60 bg-red-500/20 text-red-200' : 'border-line text-slate-300 hover:text-fg'}`}
               onPointerDown={(e) => { e.preventDefault(); if (voice.listening) voice.stop(); else if (startVoice()) downAt.current = Date.now() }}
               onPointerUp={() => { if (voice.listening && downAt.current && Date.now() - downAt.current > 450) voice.stop(); downAt.current = 0 }}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (voice.listening) voice.stop(); else startVoice() } }}>
               <Icon name="mic" className="h-5 w-5" />
+            </button>
+          )}
+          {conv.supported && (
+            <button type="button" aria-label={t.conversation} title={t.conversation} aria-pressed={conv.phase !== 'off'} disabled={!!blocked || (pending && conv.phase === 'off')}
+              data-testid="voice-conversation"
+              className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition ${conv.phase !== 'off' ? 'border-electric/60 bg-electric/20 text-blue-200' : 'border-line text-slate-300 hover:text-fg'}`}
+              onClick={() => { if (conv.phase === 'off') startConversation(); else { conv.stop(); setConvNotice(null) } }}>
+              <Icon name="volume" className="h-5 w-5" />
             </button>
           )}
           <label className="sr-only" htmlFor={compact ? 'assistant-input-w' : 'assistant-input'}>{t.placeholder}</label>

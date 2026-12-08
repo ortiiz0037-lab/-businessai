@@ -12,10 +12,17 @@
  * when the database accepted the row. Bucket size / type limits are read
  * from storage.buckets, like Supabase Storage does.
  *
- * env: STUB_PORT, PGRST_URL (http://127.0.0.1:…), JWT_SECRET, TEST_PASSWORD, USERS (JSON {email: uuid}), STORAGE_DIR
+ * MFA (/auth/v1/factors…): TOTP factors like Supabase Auth — enrol (secret shown once), challenge, verify (RFC 6238,
+ * 30 s steps, ±1 step), unenrol (a verified factor needs an aal2 session). The factors live in auth.mfa_factors of
+ * the local database (written with psql over PG_SOCKET), so the database's own MFA rule (draft 0052) sees them;
+ * the user object lists them and a verified challenge returns an aal2 session.
+ *
+ * env: STUB_PORT, PGRST_URL (http://127.0.0.1:…), JWT_SECRET, TEST_PASSWORD, USERS (JSON {email: uuid}), STORAGE_DIR,
+ *      PG_SOCKET / PG_PORT / PG_DB (MFA only)
  */
 import http from 'node:http'
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
@@ -44,12 +51,37 @@ function verify(token) {
   const claims = JSON.parse(Buffer.from(p, 'base64url').toString())
   return claims.exp && claims.exp * 1000 > Date.now() ? claims : null
 }
+// ------------------------------------------------------------- MFA factors (auth.mfa_factors of the local database)
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const sqlText = (v) => `'${String(v).replace(/'/g, "''")}'`
+function psql(sql) {
+  if (!process.env.PG_SOCKET || !process.env.PG_DB) return ''
+  return execFileSync('psql', ['-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-h', process.env.PG_SOCKET, '-p', process.env.PG_PORT ?? '5432', '-U', 'postgres', '-d', process.env.PG_DB, '-c', sql],
+    { encoding: 'utf8' }).trim()
+}
+function factorsOf(id) {
+  if (!UUID_RE.test(id)) return []
+  const out = psql(`select coalesce(json_agg(json_build_object('id', id, 'friendly_name', friendly_name, 'factor_type', factor_type, 'status', status, 'created_at', created_at, 'updated_at', updated_at) order by created_at), '[]') from auth.mfa_factors where user_id = '${id}'`)
+  return out ? JSON.parse(out) : []
+}
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+const base32 = (buf) => { let bits = '', out = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); for (let i = 0; i + 5 <= bits.length; i += 5) out += B32[parseInt(bits.slice(i, i + 5), 2)]; return out }
+const unbase32 = (s) => { let bits = ''; for (const c of s) bits += B32.indexOf(c).toString(2).padStart(5, '0'); const out = []; for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2)); return Buffer.from(out) }
+export function totp(secret, at = Date.now(), step = 0) {
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(at / 1000 / 30) + step))
+  const h = createHmac('sha1', unbase32(secret)).update(counter).digest()
+  const o = h[h.length - 1] & 0xf
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0')
+}
+const challenges = new Map()   // challenge id → { factor, user, expires }
+
 const userOf = (id, email) => ({ id, aud: 'authenticated', role: 'authenticated', email, email_confirmed_at: '2026-01-01T00:00:00Z',
-  app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, identities: [], created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' })
-function session(email, id) {
+  app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, identities: [], factors: factorsOf(id), created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' })
+function session(email, id, aal = 'aal1') {
   const now = Math.floor(Date.now() / 1000), exp = now + 3600
-  const access = sign({ sub: id, email, role: 'authenticated', aud: 'authenticated', iat: now, exp, session_id: randomUUID(), aal: 'aal1', amr: [{ method: 'password', timestamp: now }] })
-  return { access_token: access, token_type: 'bearer', expires_in: 3600, expires_at: exp, refresh_token: sign({ sub: id, email, typ: 'refresh', exp: now + 86400 }), user: userOf(id, email) }
+  const amr = aal === 'aal2' ? [{ method: 'totp', timestamp: now }, { method: 'password', timestamp: now }] : [{ method: 'password', timestamp: now }]
+  const access = sign({ sub: id, email, role: 'authenticated', aud: 'authenticated', iat: now, exp, session_id: randomUUID(), aal, amr })
+  return { access_token: access, token_type: 'bearer', expires_in: 3600, expires_at: exp, refresh_token: sign({ sub: id, email, typ: 'refresh', aal, exp: now + 86400 }), user: userOf(id, email) }
 }
 const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(obj === undefined ? '' : JSON.stringify(obj)) }
 const readBody = (req) => new Promise((ok) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => ok(Buffer.concat(c))) })
@@ -154,7 +186,7 @@ http.createServer(async (req, res) => {
       if (url.searchParams.get('grant_type') === 'refresh_token') {
         const c = verify(body.refresh_token)
         if (!c || c.typ !== 'refresh') return send(res, 400, { error: 'invalid_grant', code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' })
-        return send(res, 200, session(c.email, c.sub))
+        return send(res, 200, session(c.email, c.sub, c.aal === 'aal2' ? 'aal2' : 'aal1'))
       }
       return send(res, 400, { error: 'unsupported_grant_type' })
     }
@@ -164,6 +196,69 @@ http.createServer(async (req, res) => {
       return send(res, 200, userOf(c.sub, c.email))
     }
     if (url.pathname === '/auth/v1/logout') return send(res, 204)
+    // admin API (service role only), as Supabase Auth: list users, list / delete a user's MFA factors
+    if (url.pathname.startsWith('/auth/v1/admin/')) {
+      const c = verify(bearer(req))
+      if (!c || c.role !== 'service_role') return send(res, 401, { code: 'not_admin', msg: 'User not allowed' })
+      const parts = url.pathname.split('/')   // ['', 'auth', 'v1', 'admin', 'users', id?, 'factors'?, factorId?]
+      if (parts[4] !== 'users') return send(res, 404, { msg: 'not found (local auth stub)' })
+      if (parts.length === 5 && req.method === 'GET') {
+        const all = Object.entries(USERS).map(([email, id]) => userOf(id, email))
+        const per = Math.min(Number(url.searchParams.get('per_page') ?? 50) || 50, 1000), page = Math.max(Number(url.searchParams.get('page') ?? 1) || 1, 1)
+        res.setHeader('x-total-count', String(all.length))
+        return send(res, 200, { aud: 'authenticated', users: all.slice((page - 1) * per, page * per) })
+      }
+      const uid = parts[5] ?? ''
+      if (!UUID_RE.test(uid) || parts[6] !== 'factors') return send(res, 404, { code: 'user_not_found', msg: 'User not found' })
+      if (!Object.values(USERS).includes(uid)) return send(res, 404, { code: 'user_not_found', msg: 'User not found' })
+      if (parts.length === 7 && req.method === 'GET') return send(res, 200, factorsOf(uid))
+      const fid = parts[7] ?? ''
+      if (parts.length === 8 && req.method === 'DELETE' && UUID_RE.test(fid)) {
+        const n = psql(`with d as (delete from auth.mfa_factors where id = '${fid}' and user_id = '${uid}' returning 1) select count(*) from d`)
+        return n === '1' ? send(res, 200, { id: fid }) : send(res, 404, { code: 'mfa_factor_not_found', msg: 'Factor not found' })
+      }
+      return send(res, 405, { code: 'method_not_allowed', msg: 'not supported by the local stub' })
+    }
+    if (url.pathname === '/auth/v1/factors' || url.pathname.startsWith('/auth/v1/factors/')) {
+      const c = verify(bearer(req))
+      if (!c || c.role !== 'authenticated' || !UUID_RE.test(c.sub)) return send(res, 401, { code: 'bad_jwt', msg: 'invalid JWT' })
+      const body = req.method === 'POST' ? JSON.parse((await readBody(req)).toString() || '{}') : {}
+      const [, , , , factorId, op] = url.pathname.split('/')
+      if (url.pathname === '/auth/v1/factors' && req.method === 'POST') {
+        if (body.factor_type !== 'totp') return send(res, 422, { code: 'mfa_factor_type_unsupported', msg: 'only totp' })
+        const name = String(body.friendly_name ?? '').slice(0, 80)
+        if (factorsOf(c.sub).some((f) => f.friendly_name === name)) return send(res, 422, { code: 'mfa_factor_name_conflict', msg: 'A factor with that name already exists' })
+        const secret = base32(randomBytes(20)), id = randomUUID()
+        psql(`insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret) values ('${id}', '${c.sub}', ${sqlText(name)}, 'totp', 'unverified', '${secret}')`)
+        const uri = `otpauth://totp/${encodeURIComponent(body.issuer ?? 'BusinessAI')}:${encodeURIComponent(c.email)}?secret=${secret}&issuer=${encodeURIComponent(body.issuer ?? 'BusinessAI')}`
+        const qr = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><rect width="160" height="160" fill="#fff"/><text x="8" y="84" font-size="10">QR (local)</text></svg>`
+        return send(res, 200, { id, type: 'totp', friendly_name: name, totp: { qr_code: qr, secret, uri } })
+      }
+      if (!UUID_RE.test(factorId ?? '')) return send(res, 404, { code: 'mfa_factor_not_found', msg: 'Factor not found' })
+      const row = psql(`select status || '|' || secret from auth.mfa_factors where id = '${factorId}' and user_id = '${c.sub}'`)
+      if (!row) return send(res, 404, { code: 'mfa_factor_not_found', msg: 'Factor not found' })
+      const [status, secret] = row.split('|')
+      if (req.method === 'DELETE' && !op) {
+        if (status === 'verified' && c.aal !== 'aal2') return send(res, 403, { code: 'insufficient_aal', msg: 'AAL2 required to unenroll verified factor' })
+        psql(`delete from auth.mfa_factors where id = '${factorId}'`)
+        return send(res, 200, { id: factorId })
+      }
+      if (req.method === 'POST' && op === 'challenge') {
+        const id = randomUUID(), expires = Math.floor(Date.now() / 1000) + 300
+        challenges.set(id, { factor: factorId, user: c.sub, expires })
+        return send(res, 200, { id, type: 'totp', expires_at: expires })
+      }
+      if (req.method === 'POST' && op === 'verify') {
+        const ch = challenges.get(String(body.challenge_id ?? ''))
+        if (!ch || ch.factor !== factorId || ch.user !== c.sub || ch.expires < Date.now() / 1000) return send(res, 422, { code: 'mfa_challenge_expired', msg: 'Challenge not found or expired' })
+        const code = String(body.code ?? '')
+        if (![-1, 0, 1].some((st) => totp(secret, Date.now(), st) === code)) return send(res, 422, { code: 'mfa_verification_failed', msg: 'Invalid TOTP code entered' })
+        challenges.delete(String(body.challenge_id))
+        if (status !== 'verified') psql(`update auth.mfa_factors set status = 'verified', updated_at = now() where id = '${factorId}'`)
+        return send(res, 200, session(c.email, c.sub, 'aal2'))
+      }
+      return send(res, 405, { code: 'method_not_allowed', msg: 'not supported by the local stub' })
+    }
     if (url.pathname.startsWith('/storage/v1/object/')) return await storage(req, res, url)
     if (url.pathname.startsWith('/rest/v1/')) {
       const target = PGRST + url.pathname.slice('/rest/v1'.length) + url.search

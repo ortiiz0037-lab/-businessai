@@ -160,3 +160,17 @@ export async function reopenPeriod(formData: FormData) {
   refresh()
   go(back, { done: 'reopened' })
 }
+
+/** Perpetual inventory in the ledger (draft 0051): turned on / off on screen; the database checks
+ *  accounting.manage + accounting.post, posts the opening entry against the chosen account and logs it. */
+export async function setInventoryLedger(formData: FormData) {
+  const back = '/accounting/inventory'
+  const enabled = text(formData, 'enabled') === 'true'
+  if (enabled && text(formData, 'confirm') !== 'yes') go(back, { error: 'inventory_confirm' })
+  const account = text(formData, 'opening_account')
+  const { supabase, companyId } = await company()
+  const { error } = await supabase.rpc('inventory_ledger_set', { target: companyId, p_enabled: enabled, opening_account: UUID.test(account) ? account : null })
+  if (error) go(back, { error: ledgerErrorCode(error) })
+  refresh()
+  go(back, { done: enabled ? 'inventory_on' : 'inventory_off' })
+}

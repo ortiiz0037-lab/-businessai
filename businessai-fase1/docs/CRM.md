@@ -106,11 +106,23 @@ Riesgos evaluados:
 | Unitarias | `tests/crm.test.ts` y `tests/assistant.test.ts` | Cálculos, mensajes y herramientas del asistente |
 | E2E | `npm run test:e2e:crm` (`e2e/crm.auth.e2e.mjs`) | Flujo completo en navegador |
 
+## Importar y exportar clientes (CSV)
+
+- **Exportar** (`Exportar CSV` en `/clients`, `GET /api/clients/export`): con la sesión del usuario y `clients.view`; la RLS y el
+  alcance por sucursal deciden qué filas salen. CSV con BOM, encabezados en el idioma del usuario y protección contra fórmulas.
+- **Importar** (`/clients/import`, requiere `clients.create`): «Revisar archivo» no guarda nada; «Importar» crea fila a fila con la
+  sesión del usuario (RLS y límite del plan en la base de datos; al llegar al límite se detiene). Cada fila se valida como el
+  formulario; los duplicados dentro del archivo (correo, identificación fiscal, nombre) y contra los clientes existentes
+  (`crm_find_duplicates`: correo, teléfono, identificación fiscal, nombre) se omiten y se listan por línea. Máximo 1,000 filas / 1 MB.
+  Encabezados en español o inglés, sin importar acentos ni mayúsculas. El propio archivo exportado se puede volver a importar.
+- Pruebas: unit `tests/client-csv.test.ts` (5), E2E `npm run test:e2e:clients-csv` (12/0).
+
 ## Limitaciones conocidas
 
 - No hay envío de emails, recordatorios automáticos, notificaciones ni sincronización de calendario: las actividades solo se registran.
 - El tablero se mueve con un selector por tarjeta; no hay arrastrar y soltar.
 - La detección de duplicados es exacta tras normalizar; no hay coincidencia aproximada (errores de escritura, acentos).
-- No hay importación ni exportación masiva de clientes del CRM.
+- Importación y exportación CSV de clientes: **hecha** (`/clients/import`, `/api/clients/export`; ver abajo). No importa contactos,
+  oportunidades ni etiquetas; los duplicados se omiten (no se fusionan).
 - Las sucursales son un modelo mínimo para el CRM; el módulo completo de sucursales está pendiente.
 - Las conversiones solo parten de cotizaciones aceptadas; no hay facturación parcial de una cotización.

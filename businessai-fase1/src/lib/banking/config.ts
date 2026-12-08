@@ -32,7 +32,7 @@ export type TokenKey = { id: string; key: Buffer }
 export type BankingConfig =
   | { configured: true; provider: 'plaid'; clientId: string; secret: string; environment: 'sandbox' | 'production' | 'test_double'; baseURL: string
       webhookURL: string | null; countryCodes: string[]; serverKeys: ServerKey[]; tokenKeys: TokenKey[] }
-  | { configured: false; reason: 'disabled' | 'missing_credentials' | 'missing_server_key' | 'missing_token_key' | 'invalid_base_url' }
+  | { configured: false; reason: 'disabled' | 'missing_credentials' | 'missing_server_key' | 'missing_token_key' | 'invalid_base_url' | 'sandbox_in_production' }
 
 export type OcrConfig =
   | { configured: true; provider: 'azure'; endpoint: string; key: string; testDouble: boolean }
@@ -71,6 +71,9 @@ export function readBankingConfig(env: Record<string, string | undefined> = proc
   const override = (env.PLAID_BASE_URL ?? '').trim()
   if (override && !baseUrlAllowed(override, appEnv(env))) return { configured: false, reason: 'invalid_base_url' }
   const testDouble = !!override && new URL(override).protocol === 'http:'
+  // in production only Plaid's production environment: a missing or mistyped PLAID_ENV must not connect real
+  // companies to the sandbox (fictitious banks and transactions) while the app shows banking as connected
+  if (appEnv(env) === 'production' && (plaidEnv !== 'production' || /sandbox/i.test(override))) return { configured: false, reason: 'sandbox_in_production' }
   const hook = (env.PLAID_WEBHOOK_URL ?? '').trim()
   const webhookURL = hook && (hook.startsWith('https://') || (testDouble && hook.startsWith('http://127.0.0.1'))) ? hook : null
   const countryCodes = (env.PLAID_COUNTRY_CODES ?? 'US').split(',').map((c) => c.trim().toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c))

@@ -21,7 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         suite: [finance, finance-flows, studio, studio-branches, studio-finance, studio-advanced, catalog, assistant, assistant-s4, assistant-reads,
-                banking, inventory, pos, workforce, employee-link, payroll, crm, sweep, public]
+                banking, inventory, pos, workforce, employee-link, payroll, crm, sweep, public,
+                assistant-writes, document-email, voice-conversation, scheduler, activity-notices, assistant-operations, scheduler-controls, inventory-ledger, clients-csv, platform-integration, mfa]
     defaults:
       run:
         working-directory: businessai-fase1
@@ -55,6 +56,38 @@ jobs:
           echo "PG_SOCKET=$SOCK" >> "$GITHUB_ENV"
       - name: Database for the suite (all migrations, local seed)
         run: PSQL="psql -h $PG_SOCKET -p 5432 -U postgres" DB=ba_e2e_fin bash e2e/local-stack/db.sh
+      # Phases 3 / 4 of the assistant and the document e-mail log depend on the LOCAL drafts 0046 + 0047
+      # (supabase/drafts/, never applied to Staging or Production by any script); only these suites get them.
+      - name: Local drafts 0046 + 0047 (assistant writes, document e-mail, voice)
+        if: contains(fromJSON('["assistant-writes","document-email","voice-conversation","assistant-operations","platform-integration"]'), matrix.suite)
+        run: |
+          for f in supabase/drafts/0046_assistant_action_kinds.sql supabase/drafts/0047_assistant_writes.sql; do
+            psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f "$f" >/dev/null
+          done
+      # The assistant's inventory / workforce / payables actions depend on the LOCAL draft 0049 (after 0046 + 0047).
+      - name: Local draft 0049 (assistant operations)
+        if: matrix.suite == 'assistant-operations' || matrix.suite == 'platform-integration'
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0049_assistant_operations.sql >/dev/null
+      # Perpetual inventory in the ledger depends on the LOCAL draft 0051.
+      - name: Local draft 0051 (inventory accounting)
+        if: matrix.suite == 'inventory-ledger' || matrix.suite == 'platform-integration'
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0051_inventory_ledger.sql >/dev/null
+      # The scheduler pass (/api/cron/run) depends on the LOCAL draft 0048 (never applied to Staging or Production).
+      # Two-step verification in the database depends on the LOCAL draft 0052.
+      - name: Local draft 0052 (two-step verification)
+        if: matrix.suite == 'mfa'
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0052_mfa.sql >/dev/null
+      - name: Local draft 0048 (scheduler)
+        if: matrix.suite == 'scheduler' || matrix.suite == 'scheduler-controls' || matrix.suite == 'platform-integration'
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0048_scheduler.sql >/dev/null
+      # Pauses, "run now" and overdue invoices depend on the LOCAL draft 0050 (after 0048).
+      - name: Local draft 0050 (scheduler controls)
+        if: matrix.suite == 'scheduler-controls' || matrix.suite == 'platform-integration'
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0050_scheduler_controls.sql >/dev/null
+      # Read helpers scoped to the caller's permissions (LOCAL draft 0053): a security fix that every module uses,
+      # so EVERY suite runs with it (last, after the drafts above).
+      - name: Local draft 0053 (read helpers scoped to permissions, all suites)
+        run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/drafts/0053_definer_helper_scope.sql >/dev/null
       # Built WITHOUT any NEXT_PUBLIC_SUPABASE_* value: Next.js inlines those at build time, and the suites
       # pass the local stack's URL when they start `next start` (a placeholder here sent sign-in nowhere).
       - name: Build (no Supabase config baked in, no secrets)

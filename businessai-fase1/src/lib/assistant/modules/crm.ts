@@ -1,7 +1,7 @@
 /** CRM (0035): pipeline, opportunities, follow-ups; notes and tasks only as confirmed proposals. (SERVER ONLY; rules in src/lib/assistant/tools.ts.) */
 import { z } from 'zod'
 import { toCents } from '@/lib/finance/money'
-import { def, DAY, uuid, limit, cap, money, PR, fail, dbFail, out, clientNames } from '@/lib/assistant/kit'
+import { def, DAY, uuid, limit, cap, money, PR, fail, dbFail, out, clientNames, propose } from '@/lib/assistant/kit'
 import { defineAction, type ActionDef } from '@/lib/assistant/actions'
 
 const bpPercent = (bp: number) => (Math.round(bp / 10) / 10).toFixed(1)
@@ -120,4 +120,53 @@ const crmActivity = (kind: 'crm_note' | 'crm_task'): ActionDef => defineAction({
   },
 })
 
-export const actions = [crmActivity('crm_note'), crmActivity('crm_task')]
+
+// ------------------------------------------------------------- level 3: move an opportunity to another stage (Phase 3)
+export const proposeOpportunityMove = def({
+  name: 'propose_opportunity_move',
+  description: 'PROPOSE moving a CRM opportunity to another pipeline stage (find the opportunity with list_opportunities and the stage by its name or key). Moving to a LOST stage needs a reason (3–300 characters). The user sees BEFORE and AFTER and must press Confirm; refused if the opportunity changed meanwhile.',
+  schema: z.object({ opportunity_id: uuid, stage: z.string().min(1).max(80), reason: z.string().max(300).optional() }).strict(),
+  minTier: 'P1',
+  allowed: (a) => a.perms['crm.manage'] && a.features.assistantWrites === true,
+  async run(ctx, input) {
+    const [{ data: o, error: oe }, { data: st, error: se }] = await Promise.all([
+      ctx.supabase.from('crm_opportunities').select('id, name, stage_id, version, archived_at, client_id').eq('company_id', ctx.companyId).eq('id', input.opportunity_id).maybeSingle(),
+      ctx.supabase.from('crm_pipeline_stages').select('id, key, name_es, name_en, outcome, active').eq('company_id', ctx.companyId).order('position'),
+    ]); dbFail(oe); dbFail(se)
+    if (!o) fail('not_found')
+    const opp = o as { id: string; name: string; stage_id: string; version: number; archived_at: string | null; client_id: string }
+    if (opp.archived_at) fail('opportunity_closed')
+    const stages = (st ?? []) as { id: string; key: string; name_es: string; name_en: string; outcome: string | null; active: boolean }[]
+    const want = input.stage.trim().toLowerCase()
+    const target = stages.find((s) => s.active && (s.id === input.stage || s.key.toLowerCase() === want || s.name_es.toLowerCase() === want || s.name_en.toLowerCase() === want))
+    if (!target) fail('stage_not_found')
+    const current = stages.find((s) => s.id === opp.stage_id)
+    if (target.id === opp.stage_id) fail('nothing_to_change')
+    const reason = (input.reason ?? '').replace(/[<>]/g, '').trim()
+    if (target.outcome === 'lost' && (reason.length < 3 || reason.length > 300)) fail('lost_reason_required')
+    const name = (s: typeof target | undefined) => (s ? (ctx.locale === 'en' ? s.name_en : s.name_es) : '—')
+    const before = { stage: name(current) }, after = { stage: name(target), ...(reason ? { reason } : {}) }
+    const id = await propose(ctx, 'crm_opportunity_move', `${ctx.locale === 'en' ? 'Move opportunity' : 'Mover oportunidad'} · ${opp.name}: ${before.stage} → ${after.stage}`,
+      { target: { opportunity_id: opp.id, name: opp.name, version: opp.version, stage_id: target.id }, before, after })
+    return out({ action_id: id, status: 'awaiting_user_confirmation', level: 'write', opportunity: opp.name, before, after }, { action_id: 'text', opportunity: 'text' },
+      { source: 'assistant_propose', complete: true, note: 'Shown to the user with BEFORE / AFTER and Confirm / Cancel. Not changed yet.' })
+  },
+})
+
+const MovePayload = z.object({
+  target: z.object({ opportunity_id: z.uuid(), name: z.string().max(160), version: z.number().int().min(0), stage_id: z.uuid() }).strict(),
+  before: z.object({ stage: z.string().max(80) }).strict(),
+  after: z.object({ stage: z.string().max(80), reason: z.string().min(3).max(300).optional() }).strict(),
+}).strict()
+
+const opportunityMove = defineAction({
+  kind: 'crm_opportunity_move', module: 'crm', level: 'write', permissions: ['crm.manage'], payload: MovePayload,
+  async execute(ctx, p) {
+    // crm_move_opportunity checks crm.manage, visibility, the version the user saw and the lost reason
+    const { error } = await ctx.supabase.rpc('crm_move_opportunity', { opp: p.target.opportunity_id, stage: p.target.stage_id, expected_version: p.target.version, reason: p.after.reason ?? null })
+    if (error) return { ok: false, error: /CRM_STALE/.test(error.message) ? 'changed_meanwhile' : /NOT_FOUND|FORBIDDEN/.test(error.message) ? 'forbidden' : /LOST_REASON/.test(error.message) ? 'lost_reason_required' : /CLOSED/.test(error.message) ? 'opportunity_closed' : 'save_failed' }
+    return { ok: true, link: `/crm/opportunities/${p.target.opportunity_id}`, missing: [] }
+  },
+})
+
+export const actions = [crmActivity('crm_note'), crmActivity('crm_task'), opportunityMove]

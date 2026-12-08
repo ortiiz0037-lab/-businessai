@@ -11,6 +11,7 @@ import { createClient } from '@/lib/supabase/server'
 import { getActiveMembership } from '@/lib/active-company'
 import { resolveAppOrigin } from '@/lib/app-origin'
 import { EMPLOYMENT_TYPES, LEAVE_TYPES, PUNCH_KINDS, wfErrorCode, workforceRules, zonedToIso } from '@/lib/workforce/context'
+import { isMfaRequired, mfaStepUrl } from '@/lib/auth/mfa'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const text = (f: FormData, k: string) => String(f.get(k) ?? '').trim()
@@ -142,6 +143,8 @@ export async function claimEmployeeAccess(formData: FormData) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect(`/login?next=${encodeURIComponent(here)}`)
   const { error } = await supabase.rpc('claim_employee_access', { raw_token: token })
+  // /clock/link is a public page, so the proxy does not ask for the second factor there; the database does
+  if (isMfaRequired(error)) redirect(mfaStepUrl(here))
   if (error) go('/clock/link', { token, error: wfErrorCode(error) })
   redirect('/clock?done=linked')
 }

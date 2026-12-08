@@ -1,5 +1,92 @@
 # Asistente BusinessAI (Entrega 8)
 
+## Asistente global · Operaciones: inventario, Workforce y cuentas por pagar (borrador 0049; prevalece sobre el texto de abajo)
+
+Estado: **en local, sin commit**. Depende de `supabase/drafts/0049_assistant_operations.sql` (requiere 0046 y 0047;
+no está en `supabase/migrations/` ni en ningún script de Staging o Production). Rollback: `0049_rollback.sql`, que se
+niega mientras existan acciones de estos tipos. La app ofrece cada herramienta **solo** si su tipo está habilitado en
+la base de datos (`assistant_enabled_kinds()`), si el plan permite escrituras y si el usuario tiene el permiso.
+
+| Herramienta | Tipo (nivel) | Permiso para proponer | Qué hace al Confirmar |
+|---|---|---|---|
+| `propose_purchase_order_draft` | `inventory_po_draft` (2 borrador) | inventory.operate | Orden de compra en **borrador** (`purchase_order_save`). Nunca la envía, aprueba ni recibe. |
+| `propose_stock_adjustment` | `inventory_adjustment` (3) | inventory.operate | Ajuste por `inventory_adjust` (idempotente). Queda **pendiente de aprobación** si el usuario no aprueba inventario, igual que en pantalla. |
+| `propose_reorder_settings` | `inventory_reorder_update` (3) | inventory.approve | Mínimo, máximo, punto y cantidad de reorden de un producto en una sucursal. |
+| `propose_shift` | `workforce_shift_create` (3) | workforce.manage | Un turno programado (zona horaria de la empresa; rechaza solapes antes de proponer). Sin ponches ni pagos. |
+| `propose_employee_update` | `workforce_employee_update` (3) | workforce.manage | Correo, teléfono, puesto, departamento. **Nunca** salario, tarifa, estado ni fechas. |
+| `propose_bill_draft` | `payables_bill_draft` (2 borrador) | payables.create | Factura de suplidor en **borrador** (`bill_save_draft`, idempotente). Nunca se somete, aprueba ni paga. |
+| `propose_vendor` (crear) | `payables_vendor_create` (3) | payables.create | Suplidor nuevo (rechaza nombre duplicado). Sin datos bancarios. |
+| `propose_vendor` (editar) | `payables_vendor_update` (3) | payables.manage | Datos de contacto de un suplidor. Sin datos bancarios. |
+
+`search_vendors` (lectura) devuelve suplidores activos y las categorías de gasto para las líneas de factura.
+Cada ejecutor vuelve a leer el estado y devuelve `changed_meanwhile` si cambió desde la propuesta. Nivel 5 sigue
+solo en pantalla: ningún tipo aprueba, paga, recibe mercancía, cierra nómina, cambia pagos o roles, ni elimina
+(la migración lo comprueba y un test unitario verifica que el módulo no llama a esas funciones).
+
+Pruebas: suite SQL `133_assistant_operations` (18 pruebas) y escenario 59 del arnés (aplica y reaplica, rollback
+idéntico y su negativa, suites 130 y 132 con 0049); E2E con navegador `npm run test:e2e:assistant-operations`
+(28 comprobaciones, borradores 0046 + 0047 + 0049), también en CI.
+
+## Asistente global · Fases 3 y 4: escritura e importantes, correo de documentos y voz conversacional (prevalece sobre el texto de abajo)
+
+Estado: **en local, sin commit**. Todo depende del borrador `supabase/drafts/0047_assistant_writes.sql`
+(fuera de `supabase/migrations/`; no se ha aplicado en Staging ni en Production). Sin 0047 la app se comporta
+exactamente como antes: `loadAccess` detecta la tabla `document_emails` (`features.assistantWrites`) y solo
+entonces ofrece las cinco herramientas nuevas y el panel de correo.
+
+**Borrador 0047** (rollback `supabase/drafts/0047_rollback.sql`, que se niega si ya hay acciones de nivel 3/4
+o correos registrados):
+- `assistant_propose` habilita `write` (exige `target`, `before` y `after`, distintos) e `important` (exige
+  `review`, caduca en 10 min y guarda `confirm_digest = sha256(payload)`).
+- `assistant_decide` ya no puede confirmar acciones importantes (`strong_confirmation_required`); solo
+  `assistant_decide_strong(act, request_key, digest)` con la huella exacta de lo revisado. Una huella
+  distinta no confirma nada y queda auditada como `action_confirm_mismatch`.
+- Tabla `document_emails` (registro idempotente por clave; máx. 20 envíos por documento y día; RLS solo de
+  lectura) con `document_email_start` / `document_email_finish`.
+- Cinco tipos nuevos en `assistant_action_kinds`.
+
+| Tipo | Nivel | Herramienta | Permisos | Ejecución (al confirmar) |
+|---|---|---|---|---|
+| `client_update` | 3 | `propose_client_update` | `clients.edit` | Solo los campos que cambian; rechazada (`changed_meanwhile`) si el cliente cambió después de la propuesta |
+| `catalog_item_update` | 3 | `propose_catalog_item_update` | `catalog.manage` | `catalog_save` con la versión vista (`CATALOG_CONFLICT` → `changed_meanwhile`) |
+| `crm_opportunity_move` | 3 | `propose_opportunity_move` | `crm.manage` | `crm_move_opportunity` con la versión vista; etapa perdida exige motivo |
+| `document_issue` | 4 | `propose_document_issue` | `documents.view` + `documents.edit` | Borrador → emitido solo si total y `updated_at` siguen como se revisaron |
+| `document_email` | 4 | `propose_document_email` | `documents.view` + `documents.edit` | Mismo envío que la pantalla; la clave de idempotencia es el id de la acción (nunca envía dos veces) |
+
+Sigue siendo **nivel 5 (solo en pantalla, nunca desde el asistente)**: registrar o anular cobros y pagos,
+transferir dinero, cerrar o pagar nóminas, cambiar roles y eliminar datos. El prompt lo dice cuando se
+ofrecen herramientas de escritura y la base de datos no tiene esos tipos.
+
+**Interfaz**: tarjeta con ANTES / DESPUÉS (nivel 3); tarjeta ámbar con la revisión (destinatario, asunto,
+cliente, importes), cuenta atrás de 10 min, casilla «He revisado los datos» obligatoria y botón «Confirmar y
+ejecutar» que envía la huella (nivel 4).
+
+**Correo de documentos** (`src/lib/documents/email.ts`, `send-email.ts`, `src/components/document-email.tsx`):
+en la página de una factura o cotización emitida, formulario con destinatario (el del cliente por defecto),
+mensaje opcional, casilla de revisión y clave de idempotencia; historial de los últimos 10 envíos (indica si
+vino del asistente). Sin `RESEND_API_KEY` / `EMAIL_FROM` explica que no está configurado y no muestra el
+formulario. Un envío que quedó `pending` nunca se repite a ciegas (`email_state_unknown`). La E2E usa
+`RESEND_BASE_URL`, que la app solo acepta si es `http://127.0.0.1` o `localhost` (la clave nunca puede ir a
+otro host); en cualquier otro caso envía a `https://api.resend.com`.
+
+**Voz conversacional (manos libres)** (`src/lib/voice/conversation.ts`, `useConversation` en
+`src/components/assistant/voice.ts`): botón junto al micrófono. Escucha → envía lo oído → lee la respuesta →
+vuelve a escuchar, con indicador visible. Interrupción: tocar el indicador, Escape, o hablar encima de la
+respuesta (se ignora el eco de su propia voz). Termina sola tras dos escuchas sin voz o 2 min sin actividad,
+o al decir «para»; libera el micrófono. **Nunca confirma por voz**: un «sí / confirma / hazlo» con una tarjeta
+abierta no se envía y se avisa de que se confirma tocando en pantalla. Requiere el consentimiento de voz.
+Sin audio hacia BusinessAI: solo texto.
+
+**Pruebas**: `tests/assistant-phase3.test.ts` (12; cada payload propuesto se valida con el esquema real del
+ejecutor), `tests/assistant.test.ts`, `tests/assistant-actions.test.ts` (11 tipos), `tests/resend.test.ts`,
+`tests/voice.test.ts`, `tests/voice-conversation.test.ts`; SQL `130_assistant_writes` (48 aserciones) y
+escenario 56 del arnés; E2E (pila local + borradores 0046/0047): `npm run test:e2e:assistant-writes`,
+`test:e2e:document-email` (doble local de Resend) y `test:e2e:voice-conversation` (micrófono y voz
+simulados en la página).
+
+**Pendiente de verificar fuera de este entorno**: envío real con Resend (clave y dominio del propietario) y
+la voz con micrófono y altavoz reales (Safari iPhone/iPad y Chrome), en particular el filtro de eco.
+
 ## Asistente global · Fase 1: registro central de módulos y acciones (prevalece sobre el texto de abajo)
 
 Arquitectura aprobada por el propietario como base definitiva del asistente global (texto y voz, todos
@@ -13,8 +100,8 @@ Fase 2 en local, sin commit**.
 | 0 Consultar | Lee con herramientas y los permisos del usuario | — | Implementado |
 | 1 Recomendar | Explica y aconseja | — | Implementado |
 | 2 Borrador | Propone un borrador (Studio, nota/tarea de CRM) | Confirmar en pantalla | Implementado (6 tipos) |
-| 3 Escritura | Cambia datos del negocio | Confirmar con antes / después | Fase 3 — la base de datos lo rechaza hoy |
-| 4 Importante | Enviar correos y documentos, emitir facturas | Confirmación reforzada **solo tocando la pantalla** (destinatarios, importes, resumen), caduca en 10 min, auditada | Fase 4 — la base de datos lo rechaza hoy |
+| 3 Escritura | Cambia datos del negocio | Confirmar con antes / después | Fase 3 — en local con el borrador 0047 (ver abajo); sin 0047 la base de datos lo rechaza |
+| 4 Importante | Enviar correos y documentos, emitir facturas | Confirmación reforzada **solo tocando la pantalla** (destinatarios, importes, resumen), caduca en 10 min, auditada | Fase 4 — en local con el borrador 0047; sin 0047 la base de datos lo rechaza |
 | 5 Solo en pantalla | Transferencias y movimientos de dinero, registrar cobros, cerrar nóminas, cambiar roles, eliminar datos | Nunca desde el asistente: `prepare_operation` solo abre la pantalla | No puede registrarse como acción (no existe ese nivel) |
 
 **Código**:

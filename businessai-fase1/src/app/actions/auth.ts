@@ -5,6 +5,7 @@ import { resolveAppOrigin } from '@/lib/app-origin'
 import { resetOutcome, resetText, signInOutcome, signInText } from '@/lib/auth-errors'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { needsSecondFactor } from '@/lib/auth/mfa'
 import { SELECTED_PLAN_COOKIE, isPlanKey } from '@/lib/billing/catalog'
 import { fieldErrors, newPasswordSchema, resetRequestSchema, safeNext, signInSchema, signUpSchema, type FormState } from '@/lib/validators'
 
@@ -51,6 +52,9 @@ export async function signIn(_: FormState, formData: FormData): Promise<FormStat
     if (outcome === 'unavailable') console.error('SIGN_IN_ERROR', { status: error.status, code: error.code })
     return { error: signInText(outcome, locale === 'en') }
   }
+  // a user with a second factor continues to the code step (the database refuses company data until then, draft 0052)
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (needsSecondFactor(aal)) redirect(`/login/mfa?next=${encodeURIComponent(safeNext(formData.get('next')))}`)
   redirect(safeNext(formData.get('next')))
 }
 

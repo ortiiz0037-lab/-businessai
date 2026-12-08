@@ -14,9 +14,13 @@ export const PERMISSION_KEYS = ['clients.view', 'clients.create', 'documents.vie
   'receivables.view', 'payables.view', 'payables.create', 'accounting.view', 'bank.view', 'studio.view', 'studio.edit', 'studio.issue',
   'crm.view', 'crm.manage', 'catalog.view', 'catalog.manage', 'payables.pay',
   // Phase 2 (read tools): inventory, POS, payroll, team, subscription
-  'inventory.view', 'inventory.approve', 'pos.view', 'payroll.view', 'members.view', 'members.invite', 'billing.view'] as const
+  'inventory.view', 'inventory.approve', 'pos.view', 'payroll.view', 'members.view', 'members.invite', 'billing.view',
+  // Phase 3 (level-3 writes)
+  'clients.edit',
+  // operations (draft 0049): inventory, workforce and payables actions
+  'inventory.operate', 'workforce.manage', 'payables.manage'] as const
 export type PermissionKey = (typeof PERMISSION_KEYS)[number]
-export type Access = { perms: Record<PermissionKey, boolean>; workforce: { manages: boolean; supervisedDepartments: string[]; directReports?: number }; features: { employees: boolean; timeClock: boolean; payroll?: boolean } }
+export type Access = { perms: Record<PermissionKey, boolean>; workforce: { manages: boolean; supervisedDepartments: string[]; directReports?: number }; features: { employees: boolean; timeClock: boolean; payroll?: boolean; assistantWrites?: boolean; kinds?: string[] } }
 /** Manages the workforce or supervises someone (a department or direct reports, 0033). */
 export const supervises = (a: Access) => a.workforce.manages || a.workforce.supervisedDepartments.length > 0 || (a.workforce.directReports ?? 0) > 0
 
@@ -36,12 +40,16 @@ export const def = <S extends z.ZodObject>(d: { name: string; description: strin
 
 /** The caller's permissions, plan features and workforce scope in ONE call (0030 assistant_access). */
 export async function loadAccess(supabase: SupabaseClient, companyId: string, userId?: string): Promise<Access> {
-  const [{ data, error }, direct, payrollFeature] = await Promise.all([
+  const [{ data, error }, direct, payrollFeature, writes, kinds] = await Promise.all([
     supabase.rpc('assistant_access', { target: companyId, keys: [...PERMISSION_KEYS] }),
     // direct reports (0033): RLS returns only employees this user may see
     userId ? supabase.from('employees').select('id', { count: 'exact', head: true }).eq('company_id', companyId).eq('supervisor_user_id', userId) : Promise.resolve({ count: 0, error: null }),
     // payroll is a plan feature (0017 / 0034): the same answer the payroll screen uses
     supabase.rpc('company_feature', { target: companyId, feature: 'payroll' }),
+    // levels 3 / 4 exist only where draft 0047 is applied (its e-mail log is the marker): elsewhere their tools are not offered
+    supabase.from('document_emails').select('id', { head: true }).eq('company_id', companyId).limit(1),
+    // the action kinds registered in the database (draft 0049): a proposing tool is offered only where its kind exists
+    supabase.rpc('assistant_enabled_kinds'),
   ])
   const j = (error ? null : data) as { perms?: Record<string, boolean>; features?: { employees?: boolean; time_clock?: boolean }; workforce?: { manages?: boolean; supervised?: string[] } } | null
   return {
@@ -49,7 +57,9 @@ export async function loadAccess(supabase: SupabaseClient, companyId: string, us
     workforce: { manages: j?.workforce?.manages === true, supervisedDepartments: Array.isArray(j?.workforce?.supervised) ? j!.workforce!.supervised! : [],
       directReports: direct.error ? 0 : direct.count ?? 0 },
     features: { employees: j?.features?.employees === true, timeClock: j?.features?.time_clock === true,
-      payroll: !payrollFeature.error && ((Array.isArray(payrollFeature.data) ? payrollFeature.data[0] : payrollFeature.data) as { available?: boolean } | null)?.available === true },
+      payroll: !payrollFeature.error && ((Array.isArray(payrollFeature.data) ? payrollFeature.data[0] : payrollFeature.data) as { available?: boolean } | null)?.available === true,
+      assistantWrites: !writes.error,
+      kinds: !kinds.error && Array.isArray(kinds.data) ? (kinds.data as string[]) : [] },
   }
 }
 
@@ -81,6 +91,17 @@ export const qty = (v: number | string | null | undefined) => {
   return (Math.round(n * 1000) / 1000).toFixed(3).replace(/\.?0+$/, '') || '0'
 }
 export const term = (s: string | undefined) => (s ?? '').replace(/[%_,()\\*.:]/g, ' ').trim()
+/** Proposes a confirmed action of any level (the database enforces level, permissions, before / after, review). */
+export async function propose(ctx: ToolContext, kind: string, summary: string, payload: Record<string, unknown>): Promise<string> {
+  const { data, error } = await ctx.supabase.rpc('assistant_propose', { turn: ctx.turnId, act_kind: kind, act_summary: summary.slice(0, 400), act_payload: payload })
+  if (error) {
+    const m = `${error.message} ${error.hint ?? ''}`
+    fail(/FORBIDDEN/.test(m) ? 'forbidden' : /too_many_pending/.test(m) ? 'too_many_pending_actions' : /level_not_enabled|kind/.test(m) ? 'action_not_enabled' : 'proposal_failed')
+  }
+  return data as string
+}
+/** The kind is registered and enabled in this database (draft 0049 lists them; without it, no 0049 kind exists). */
+export const kindEnabled = (a: Access, kind: string) => a.features.assistantWrites === true && (a.features.kinds ?? []).includes(kind)
 export const out = (data: Record<string, unknown>, kinds: Record<string, Kind>, meta: ToolOutput['meta']): ToolOutput => ({ data, kinds, meta })
 
 export async function clientNames(supabase: SupabaseClient, companyId: string, ids: (string | null)[]) {

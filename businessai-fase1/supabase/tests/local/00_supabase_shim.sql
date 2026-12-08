@@ -19,6 +19,18 @@ create function auth.uid() returns uuid language sql stable as $$
 $$;
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on function auth.uid() to anon, authenticated, service_role;
+-- Same contract as Supabase's auth.jwt(): the request's JWT claims (empty → NULL).
+create function auth.jwt() returns jsonb language sql stable as $$
+  select coalesce(nullif(current_setting('request.jwt.claim', true), ''), nullif(current_setting('request.jwt.claims', true), ''))::jsonb
+$$;
+grant execute on function auth.jwt() to anon, authenticated, service_role;
+-- The columns of Supabase Auth's MFA factors that the database reads (status 'unverified' | 'verified').
+create table auth.mfa_factors (
+  id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id) on delete cascade,
+  friendly_name text, factor_type text not null default 'totp' check (factor_type in ('totp', 'webauthn', 'phone')),
+  status text not null default 'unverified' check (status in ('unverified', 'verified')), secret text,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
 
 create schema storage;
 create table storage.buckets (

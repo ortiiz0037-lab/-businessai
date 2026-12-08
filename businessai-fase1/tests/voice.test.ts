@@ -4,7 +4,7 @@
  * Text only crosses the bridge; links are not read aloud.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { browserStt, nativeBridge, pickStt, pickTts, speakable, type NativeBridge } from '@/lib/voice/engines'
+import { browserStt, nativeBridge, pickStt, pickTts, speakable, speechMs, type NativeBridge } from '@/lib/voice/engines'
 
 class FakeRecognition {
   static last: FakeRecognition | null = null
@@ -38,8 +38,43 @@ describe('engine selection', () => {
   it('spoken answers prefer the native voice', () => {
     const b = bridge()
     pickTts({ BusinessAINative: b })!.speak('Hola', 'es-PR')
-    expect(b.tts!.speak).toHaveBeenCalledWith('Hola', 'es-PR')
+    expect(b.tts!.speak).toHaveBeenCalledWith('Hola', 'es-PR', expect.any(Function))
     expect(pickTts({})).toBeNull()
+  })
+})
+
+describe('end of speech (conversational voice listens again after it)', () => {
+  it('native: done() from the shell ends it once; stop() ends it too', () => {
+    const b = bridge(); const onEnd = vi.fn()
+    const tts = pickTts({ BusinessAINative: b })!
+    tts.speak('Hola', 'es-PR', onEnd)
+    const done = (b.tts!.speak as ReturnType<typeof vi.fn>).mock.calls[0][2] as () => void
+    done(); done()
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    const onEnd2 = vi.fn(); tts.speak('Otra', 'es-PR', onEnd2); tts.stop()
+    expect(onEnd2).toHaveBeenCalledTimes(1)
+  })
+  it('native: an older shell that never reports the end still resumes after the time the text takes', () => {
+    vi.useFakeTimers()
+    try {
+      const b = bridge(); const onEnd = vi.fn()
+      pickTts({ BusinessAINative: b })!.speak('Hola', 'es-PR', onEnd)
+      vi.advanceTimersByTime(speechMs('Hola') - 1); expect(onEnd).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(2); expect(onEnd).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+  it('browser: the utterance end (or error) calls onEnd once', () => {
+    const spoken: { onend?: () => void; onerror?: () => void; lang?: string }[] = []
+    class U { onend?: () => void; onerror?: () => void; lang = ''; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', U)
+    try {
+      const synth = { cancel: vi.fn(), speak: (u: U) => { spoken.push(u) } }
+      const onEnd = vi.fn()
+      pickTts({ speechSynthesis: synth as never })!.speak('Hola', 'es-PR', onEnd)
+      expect(spoken[0].lang).toBe('es-PR')
+      spoken[0].onerror?.(); spoken[0].onend?.()
+      expect(onEnd).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
   })
 })
 

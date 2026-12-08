@@ -150,6 +150,7 @@ Solo escribe `smtp_*` y el cuerpo de las dos plantillas, y lo verifica leyendo l
 | `RESEND_API_KEY` / `EMAIL_FROM` | Recordatorios de cobro, p. ej. `BusinessAI <no-reply@mail.mybusinessai.site>` |
 | `ANTHROPIC_API_KEY`, `ASSISTANT_SERVER_KEYS` | Opcional: sin ellas el asistente queda cerrado (`docs/INTELLIGENCE.md`) |
 | `PLAID_*`, `BANK_SERVER_KEYS`, `BANK_TOKEN_KEYS` | Opcional: sin ellas la banca queda «no configurada» (`src/lib/banking/config.ts`, `docs/BANKING.md`) |
+| `CRON_SECRET` (≥ 32 caracteres) + `SUPABASE_SERVICE_ROLE_KEY` | Opcional: programador `/api/cron/run` (gastos recurrentes, seguimiento de cobros, alertas de comidas, recordatorios automáticos si la empresa los activa). Requiere el borrador 0048 y programar la llamada (`docs/SCHEDULER.md`) |
 | `POS_SERVER_KEYS`, `POS_TOKEN_KEYS`, `POS_CRON_SECRET` y claves de cada proveedor | Opcional: sin ellas el TPV queda «no configurado» (`src/lib/pos/config.ts`, `docs/POS.md`) |
 | `OCR_PROVIDER`, `AZURE_DOCINTEL_*` | Opcional: OCR externo de documentos |
 

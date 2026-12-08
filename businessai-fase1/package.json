@@ -20,6 +20,17 @@
     "test:e2e:catalog": "node e2e/catalog.auth.e2e.mjs",
     "test:e2e:assistant-s4": "node e2e/assistant-s4.auth.e2e.mjs",
     "test:e2e:assistant-reads": "node e2e/assistant-reads.auth.e2e.mjs",
+    "test:e2e:assistant-writes": "node e2e/assistant-writes.auth.e2e.mjs",
+    "test:e2e:document-email": "node e2e/document-email.auth.e2e.mjs",
+    "test:e2e:voice-conversation": "node e2e/voice-conversation.auth.e2e.mjs",
+    "test:e2e:scheduler": "node e2e/scheduler.auth.e2e.mjs",
+    "test:e2e:activity-notices": "node e2e/activity-notices.auth.e2e.mjs",
+    "test:e2e:assistant-operations": "node e2e/assistant-operations.auth.e2e.mjs",
+    "test:e2e:scheduler-controls": "node e2e/scheduler-controls.auth.e2e.mjs",
+    "test:e2e:inventory-ledger": "node e2e/inventory-ledger.auth.e2e.mjs",
+    "test:e2e:clients-csv": "node e2e/clients-csv.auth.e2e.mjs",
+    "test:e2e:platform-integration": "node e2e/platform-integration.auth.e2e.mjs",
+    "test:e2e:mfa": "node e2e/mfa.auth.e2e.mjs",
     "test:e2e:studio-advanced": "node e2e/studio-advanced.auth.e2e.mjs",
     "test:e2e:banking": "node e2e/banking.auth.e2e.mjs",
     "test:e2e:inventory": "node e2e/inventory.auth.e2e.mjs",
@@ -34,7 +45,8 @@
     "test:e2e:sweep": "node e2e/sweep.auth.e2e.mjs",
     "test:e2e:staging-shape": "node e2e/staging-shape.e2e.mjs",
     "staging:rehearse": "bash scripts/staging/rehearse-modules.sh",
-    "staging:rehearse:next": "bash scripts/staging/rehearse-0037-0045.sh"
+    "staging:rehearse:next": "bash scripts/staging/rehearse-0037-0045.sh",
+    "staging:rehearse:0046": "bash scripts/staging/rehearse-0046-0053.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

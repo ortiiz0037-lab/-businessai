@@ -1,8 +1,9 @@
 /**
  * Voice engines (CLIENT side), provider-neutral. The assistant only ever
  * receives TEXT: speech is turned into text on the device (or by the browser's
- * own speech service) and the user can edit it before sending. Push-to-talk
- * only: no wake word, no continuous listening, a hard stop after maxMs.
+ * own speech service). Push-to-talk by default (the user can edit the text before sending); the optional
+ * hands-free conversation (src/lib/voice/conversation.ts) listens one utterance at a time only while it is on,
+ * shows an indicator and ends by itself. No wake word, no background listening, a hard stop after maxMs.
  *
  * Engines, picked in this order:
  *   1. 'native'  — the BusinessAI mobile shell (iOS / iPadOS / Android, see
@@ -24,13 +25,15 @@ export interface SpeechToText {
   stop(): void
   abort(): void
 }
-export interface TextToSpeech { id: 'native' | 'browser'; speak(text: string, lang: string): void; stop(): void }
+/** speak() calls onEnd once when the speech finishes, fails or is stopped (conversational voice listens again then). */
+export interface TextToSpeech { id: 'native' | 'browser'; speak(text: string, lang: string, onEnd?: () => void): void; stop(): void }
 
 /** What a mobile shell injects. Text only crosses the bridge; never audio. */
 export type NativeBridge = {
   version: number
   speech?: { start(opts: { lang: string; maxMs: number }, cb: (e: { type: 'partial' | 'final' | 'error' | 'end'; text?: string; code?: string }) => void): void; stop(): void; abort(): void }
-  tts?: { speak(text: string, lang: string): void; stop(): void }
+  /** a shell that supports it calls done() when the speech ends; older shells ignore the third argument */
+  tts?: { speak(text: string, lang: string, done?: () => void): void; stop(): void }
 }
 
 type Alt = { transcript: string }
@@ -105,14 +108,38 @@ export function pickStt(w: W | null = win()): SpeechToText | null {
   return C ? browserStt(C) : null
 }
 
+/** Calls fn at most once. */
+const once = (fn?: () => void) => { let done = false; return () => { if (!done) { done = true; fn?.() } } }
+/** Upper bound of how long a text takes to say (a shell that never reports the end still resumes). */
+export const speechMs = (text: string) => Math.min(120_000, 1500 + text.length * 75)
+
 export function pickTts(w: W | null = win()): TextToSpeech | null {
   const bridge = nativeBridge(w)
-  if (bridge?.tts) return { id: 'native', speak: (t, l) => bridge.tts!.speak(t, l), stop: () => bridge.tts!.stop() }
+  if (bridge?.tts) {
+    let pending: (() => void) | null = null, timer: ReturnType<typeof setTimeout> | null = null
+    const finish = () => { if (timer) clearTimeout(timer); timer = null; const p = pending; pending = null; p?.() }
+    return {
+      id: 'native',
+      speak(text, lang, onEnd) {
+        finish(); pending = once(onEnd)
+        timer = setTimeout(finish, speechMs(text))
+        bridge.tts!.speak(text, lang, finish)
+      },
+      stop: () => { bridge.tts!.stop(); finish() },
+    }
+  }
   const synth = w?.speechSynthesis
   if (!synth || typeof SpeechSynthesisUtterance === 'undefined') return null
   return {
     id: 'browser',
-    speak(text, lang) { synth.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = lang; synth.speak(u) },
+    speak(text, lang, onEnd) {
+      synth.cancel()
+      const end = once(onEnd)
+      const u = new SpeechSynthesisUtterance(text); u.lang = lang
+      u.onend = end; u.onerror = end
+      synth.speak(u)
+    },
+    // cancel() fires onerror/onend of the current utterance, so its onEnd runs once
     stop: () => synth.cancel(),
   }
 }

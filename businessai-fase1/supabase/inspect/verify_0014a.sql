@@ -165,6 +165,10 @@ problems(msg) as (
     and p.tablename in ('companies', 'memberships', 'company_profiles', 'company_subscriptions',
                         'document_deletion_audit', 'clients', 'documents', 'payments')
     and not exists (select 1 from expected_policies e where e.tbl = p.schemaname || '.' || p.tablename and e.name = p.policyname)
+    -- draft 0052: the RESTRICTIVE second-factor policy (can only narrow access, never grant it), in its exact form
+    and not (p.policyname = 'ba_mfa_required' and p.permissive = 'RESTRICTIVE' and p.cmd = 'ALL' and p.roles = '{authenticated}'
+             and p.qual in ('( SELECT mfa_verified_session() AS mfa_verified_session)', '( SELECT public.mfa_verified_session() AS mfa_verified_session)')
+             and p.with_check = p.qual)
   union all
   select 'storage.objects policy ' || c.policyname || ' [' || c.permissive || ' ' || c.cmd || ' to ' || c.roles || '] ' || c.verdict
   from

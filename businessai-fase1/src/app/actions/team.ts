@@ -12,6 +12,7 @@ import { activeCompanyRow, COMPANY_COOKIE } from '@/lib/active-company'
 import { getLocale } from '@/lib/i18n/server'
 import { resolveAppOrigin } from '@/lib/app-origin'
 import { invitationEmail, inviteUrl, parseInvite, sendInvitationEmail, teamErrorCode, TOKEN_RE, INVITE_LINK_COOKIE } from '@/lib/team'
+import { isMfaRequired, mfaStepUrl } from '@/lib/auth/mfa'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const back = (q: string) => redirect(`/settings/team?${q}`)
@@ -113,6 +114,8 @@ export async function acceptInvitation(formData: FormData) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect(`/login?next=${encodeURIComponent(invitePath)}`)
   const { data: companyId, error } = await supabase.rpc('accept_invitation', { raw_token: token })
+  // /invite is a public page, so the proxy does not ask for the second factor there; the database does
+  if (isMfaRequired(error)) redirect(mfaStepUrl(invitePath))
   if (error || typeof companyId !== 'string') redirect(`${invitePath}&error=${teamErrorCode(error)}`)
   ;(await cookies()).set(COMPANY_COOKIE, companyId as string, { httpOnly: true, sameSite: 'lax', secure: true, path: '/', maxAge: 60 * 60 * 24 * 365 })
   revalidatePath('/', 'layout')

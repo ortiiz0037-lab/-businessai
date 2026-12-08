@@ -1480,6 +1480,222 @@ stg_db l55; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P
 run_suite l55 "$HERE/126_platform_flows.test.sql" 'ALL PLATFORM FLOW TESTS PASSED' "platform flows (the data the assistant reads)"
 run_suite l55 "$HERE/129_assistant_reads.test.sql" 'ALL ASSISTANT READ TESTS PASSED' "Assistant reads per module: owner, member scoped to one branch, another company and no session — permissions, plan, branch scope and isolation enforced by the database"
 
+echo "== Scenario 56: global assistant Phases 3 and 4 — 0047 levels write / important, reinforced confirmation, document e-mail log (LOCAL DRAFT)"
+P47=0047_assistant_writes
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0047")/$(ls "$MIG" | grep -c '^0047')" 0/0 "0047 is in no staging or production script and not in supabase/migrations"
+l56() { stg_db "$1"; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d "$1" -f "$MIG/$m.sql" >/dev/null; done; psqlq -d "$1" -f "$DRAFTS/$P46.sql" >/dev/null; }
+l56 l56a; fingerprint l56a "$WORK/fp47_before.txt"
+psqlq -d l56a -f "$DRAFTS/$P47.sql" >/dev/null && psqlq -d l56a -f "$DRAFTS/$P47.sql" >/dev/null && check ok ok "0047 applies and re-applies cleanly on 0001–0046"
+check "$(ro l56a "$VER")" OK "verify_0014a answers OK with 0047"
+run_suite l56a "$HERE/130_assistant_writes.test.sql" 'ALL ASSISTANT WRITES TESTS PASSED' "Levels 3 / 4: before / after required, review + 10-minute expiry + SHA-256 digest, plain decision cannot confirm level 4, reinforced decision (digest, owner, idempotent, expiry, audit), e-mail log (issued only, once, per user, daily limit, isolation, read-only)"
+for t in "98_intelligence:ALL INTELLIGENCE TESTS PASSED" "116_assistant_finance:ALL ASSISTANT FINANCE TESTS PASSED" "118_studio_advanced:ALL STUDIO ADVANCED TESTS PASSED" \
+         "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED"; do
+  # (128 is not repeated: it asserts that write / important are NOT enabled, which 0047 changes on purpose; 130 covers them)
+  db="l56_${t%%_*}"; l56 "$db"; psqlq -d "$db" -f "$DRAFTS/$P47.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0047: ${t%%:*} suite"
+done
+l56 l56c; psqlq -d l56c -f "$DRAFTS/$P47.sql" >/dev/null
+if psqlq -d l56c -f "$DRAFTS/0047_rollback.sql" >"$WORK/l56c.out" 2>&1; then check ok ok "0047 rollback runs"; else head -3 "$WORK/l56c.out"; check failed ok "0047 rollback runs"; fi
+fingerprint l56c "$WORK/fp47_after.txt"
+if diff -u "$WORK/fp47_before.txt" "$WORK/fp47_after.txt" > "$WORK/fp47.diff"; then check ok ok "after the 0047 rollback the catalog is identical to 0046"
+else head -20 "$WORK/fp47.diff"; check different ok "after the 0047 rollback the catalog is identical to 0046"; fi
+psqlq -d l56c -f "$DRAFTS/$P47.sql" >/dev/null && check ok ok "0047 applies again after its rollback"
+# l56a: suite 130 left write / important actions and e-mail log rows: the rollback must refuse
+if psqlq -d l56a -f "$DRAFTS/0047_rollback.sql" >"$WORK/l56a.out" 2>&1; then check ran refused "0047 rollback while level 3 / 4 actions exist"; else
+  grep -q "BA0047 rollback" "$WORK/l56a.out" && check refused refused "0047 rollback refuses while level 3 / 4 actions or sent e-mails exist (nothing changed)"; fi
+check "$(count l56a "select count(*) from public.document_emails")" 20 "… and the e-mail log is intact (1 + 19 up to the daily limit; the 21st was refused)"
+
+echo "== Scenario 57: scheduler — 0048 recurring bills, collection follow-up, opt-in automatic reminders (LOCAL DRAFT)"
+P48=0048_scheduler
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0048")/$(ls "$MIG" | grep -c '^0048')" 0/0 "0048 is in no staging or production script and not in supabase/migrations"
+l57() { l56 "$1"; psqlq -d "$1" -f "$DRAFTS/$P47.sql" >/dev/null; }
+l57 l57a; fingerprint l57a "$WORK/fp48_before.txt"
+psqlq -d l57a -f "$DRAFTS/$P48.sql" >/dev/null && psqlq -d l57a -f "$DRAFTS/$P48.sql" >/dev/null && check ok ok "0048 applies and re-applies cleanly on 0001–0047"
+check "$(ro l57a "$VER")" OK "verify_0014a answers OK with 0048"
+run_suite l57a "$HERE/131_scheduler.test.sql" 'ALL SCHEDULER TESTS PASSED' "Scheduler only (service_role, no user), recurring bills submitted never approved / paid, idempotent passes, reminders queued, auto-send OFF by default + permission + audit, lease / retry / 3-attempt cap, per-company isolation of failures, run-log RLS, no money moved"
+for t in "116_assistant_finance:ALL ASSISTANT FINANCE TESTS PASSED" "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED" "130_assistant_writes:ALL ASSISTANT WRITES TESTS PASSED"; do
+  db="l57_${t%%_*}"; l57 "$db"; psqlq -d "$db" -f "$DRAFTS/$P48.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0048: ${t%%:*} suite"
+done
+l57 l57c; psqlq -d l57c -f "$DRAFTS/$P48.sql" >/dev/null
+if psqlq -d l57c -f "$DRAFTS/0048_rollback.sql" >"$WORK/l57c.out" 2>&1; then check ok ok "0048 rollback runs"; else head -3 "$WORK/l57c.out"; check failed ok "0048 rollback runs"; fi
+fingerprint l57c "$WORK/fp48_after.txt"
+if diff -u "$WORK/fp48_before.txt" "$WORK/fp48_after.txt" > "$WORK/fp48.diff"; then check ok ok "after the 0048 rollback the catalog is identical to 0047"
+else head -20 "$WORK/fp48.diff"; check different ok "after the 0048 rollback the catalog is identical to 0047"; fi
+psqlq -d l57c -f "$DRAFTS/$P48.sql" >/dev/null && check ok ok "0048 applies again after its rollback"
+# l57a: suite 131 left companies with collection settings; turn automatic sending ON for one: the rollback must refuse
+psqlq -d l57a -c "update public.collection_settings set auto_send = true where company_id = (select company_id from public.collection_settings order by company_id limit 1)" >/dev/null
+check "$(count l57a "select count(*) > 0 from public.collection_settings where auto_send")" t "setup: automatic sending is ON for a company"
+if psqlq -d l57a -f "$DRAFTS/0048_rollback.sql" >"$WORK/l57r.out" 2>&1; then check ran refused "0048 rollback while automatic sending is ON"; else
+  grep -q "BA0048 rollback" "$WORK/l57r.out" && check refused refused "0048 rollback refuses while automatic sending is ON (nothing changed)"; fi
+check "$(count l57a "select count(*) from pg_proc where proname = 'scheduler_run'")" 1 "… and the scheduler is intact"
+
+echo "== Scenario 58: security surface without a session — reviewed anonymous functions, junk calls, owner-rights views, PUBLIC execute"
+stg_db l58a; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d l58a -f "$MIG/$m.sql" >/dev/null; done
+run_suite l58a "$HERE/132_security_surface.test.sql" 'ALL SECURITY SURFACE TESTS PASSED' "with 0001–0045: the anonymous SECURITY DEFINER surface is exactly the reviewed list, junk calls return nothing and write nothing, no owner-rights views, no other PUBLIC execute"
+l57 l58b; psqlq -d l58b -f "$DRAFTS/$P48.sql" >/dev/null
+run_suite l58b "$HERE/132_security_surface.test.sql" 'ALL SECURITY SURFACE TESTS PASSED' "with the local drafts 0046–0048: the same surface (the drafts expose nothing new without a session)"
+
+echo "== Scenario 59: assistant operations — 0049 inventory / workforce / payables kinds (LOCAL DRAFT)"
+P49=0049_assistant_operations
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0049")/$(ls "$MIG" | grep -c '^0049')" 0/0 "0049 is in no staging or production script and not in supabase/migrations"
+l57 l59a; fingerprint l59a "$WORK/fp49_before.txt"
+psqlq -d l59a -f "$DRAFTS/$P49.sql" >/dev/null && psqlq -d l59a -f "$DRAFTS/$P49.sql" >/dev/null && check ok ok "0049 applies and re-applies cleanly on 0001–0047"
+check "$(ro l59a "$VER")" OK "verify_0014a answers OK with 0049"
+run_suite l59a "$HERE/133_assistant_operations.test.sql" 'ALL ASSISTANT OPERATIONS TESTS PASSED' "Inventory / workforce / payables kinds: per-permission proposals, before / after, drafts stay drafts, adjustments pending for non-approvers and idempotent, no money / payroll / role permission, cross-company refused"
+l57 l59b; psqlq -d l59b -f "$DRAFTS/$P49.sql" >/dev/null
+run_suite l59b "$HERE/130_assistant_writes.test.sql" 'ALL ASSISTANT WRITES TESTS PASSED' "with 0001–0047 + 0049: the level 3 / 4 suite is unchanged"
+l57 l59c; psqlq -d l59c -f "$DRAFTS/$P49.sql" >/dev/null
+if psqlq -d l59c -f "$DRAFTS/0049_rollback.sql" >"$WORK/l59c.out" 2>&1; then check ok ok "0049 rollback runs"; else head -3 "$WORK/l59c.out"; check failed ok "0049 rollback runs"; fi
+fingerprint l59c "$WORK/fp49_after.txt"
+if diff -u "$WORK/fp49_before.txt" "$WORK/fp49_after.txt" > "$WORK/fp49.diff"; then check ok ok "after the 0049 rollback the catalog is identical to 0047"
+else head -20 "$WORK/fp49.diff"; check different ok "after the 0049 rollback the catalog is identical to 0047"; fi
+psqlq -d l59c -f "$DRAFTS/$P49.sql" >/dev/null && check ok ok "0049 applies again after its rollback"
+if psqlq -d l59a -f "$DRAFTS/0049_rollback.sql" >"$WORK/l59a.out" 2>&1; then check ran refused "0049 rollback while operations actions exist"; else
+  grep -q "BA0049 rollback" "$WORK/l59a.out" && check refused refused "0049 rollback refuses while actions of its kinds exist (nothing changed)"; fi
+check "$(count l59a "select count(*) from public.assistant_action_kinds where kind like 'inventory\_%' or kind like 'payables\_%' or kind like 'workforce\_%'")" 8 "… and the 8 kinds are intact"
+l57 l59d; psqlq -d l59d -f "$DRAFTS/$P48.sql" >/dev/null; psqlq -d l59d -f "$DRAFTS/$P49.sql" >/dev/null
+run_suite l59d "$HERE/132_security_surface.test.sql" 'ALL SECURITY SURFACE TESTS PASSED' "with the local drafts 0046–0049: the same surface without a session"
+
+echo "== Scenario 60: scheduler controls — 0050 pauses, run now, overdue invoices (LOCAL DRAFT)"
+P50=0050_scheduler_controls
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0050")/$(ls "$MIG" | grep -c '^0050')" 0/0 "0050 is in no staging or production script and not in supabase/migrations"
+l60() { l57 "$1"; psqlq -d "$1" -f "$DRAFTS/$P48.sql" >/dev/null; }
+l60 l60a; fingerprint l60a "$WORK/fp50_before.txt"
+psqlq -d l60a -f "$DRAFTS/$P50.sql" >/dev/null && psqlq -d l60a -f "$DRAFTS/$P50.sql" >/dev/null && check ok ok "0050 applies and re-applies cleanly on 0001–0048"
+check "$(ro l60a "$VER")" OK "verify_0014a answers OK with 0050"
+run_suite l60a "$HERE/134_scheduler_controls.test.sql" 'ALL SCHEDULER CONTROLS TESTS PASSED' "Overdue invoices marked once (only issued + past due, logged, nothing posted), per-company pauses (settings managers, logged), run now (per-module permission, pauses, 5-minute limit, isolation), no money moved"
+# (131 is not repeated: it asserts the three jobs of 0048; 0050 adds a fourth on purpose and 134 covers it)
+for t in "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED" "130_assistant_writes:ALL ASSISTANT WRITES TESTS PASSED"; do
+  db="l60_${t%%_*}"; l60 "$db"; psqlq -d "$db" -f "$DRAFTS/$P50.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0048 + 0050: ${t%%:*} suite"
+done
+l60 l60c; psqlq -d l60c -f "$DRAFTS/$P50.sql" >/dev/null
+if psqlq -d l60c -f "$DRAFTS/0050_rollback.sql" >"$WORK/l60c.out" 2>&1; then check ok ok "0050 rollback runs"; else head -3 "$WORK/l60c.out"; check failed ok "0050 rollback runs"; fi
+fingerprint l60c "$WORK/fp50_after.txt"
+if diff -u "$WORK/fp50_before.txt" "$WORK/fp50_after.txt" > "$WORK/fp50.diff"; then check ok ok "after the 0050 rollback the catalog is identical to 0048"
+else head -20 "$WORK/fp50.diff"; check different ok "after the 0050 rollback the catalog is identical to 0048"; fi
+psqlq -d l60c -f "$DRAFTS/$P50.sql" >/dev/null && check ok ok "0050 applies again after its rollback"
+# l60a: suite 134 left overdue invoices and manual log rows: the rollback keeps the invoices' real state
+psqlq -d l60a -f "$DRAFTS/0050_rollback.sql" >/dev/null 2>&1 && check "$(count l60a "select count(*) from public.documents where status = 'overdue'")" 4 "0050 rollback after use: overdue invoices stay overdue (their real state)"
+l60 l60d; psqlq -d l60d -f "$DRAFTS/$P49.sql" >/dev/null; psqlq -d l60d -f "$DRAFTS/$P50.sql" >/dev/null
+run_suite l60d "$HERE/132_security_surface.test.sql" 'ALL SECURITY SURFACE TESTS PASSED' "with the local drafts 0046–0050: the same surface without a session"
+
+echo "== Scenario 61: perpetual inventory in the ledger — 0051 cost of sales, OFF by default (LOCAL DRAFT)"
+P51=0051_inventory_ledger
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0051")/$(ls "$MIG" | grep -c '^0051')" 0/0 "0051 is in no staging or production script and not in supabase/migrations"
+l61() { stg_db "$1"; for m in "$P14" "$P15" "$P16" "$P17" "$P18" "$P19" "$P20" "$P21" "$P22" "$P23" "$P24" "$P25" "$P26" "$P27" "$P28" "$P29" "$P30" "$P31" "$P32" "$P33" "$P34" "$P35" "$P36" "$P37" "$P38" "$P39" "$P40" "$P41" "$P42" "$P43" "$P44" "$P45"; do psqlq -d "$1" -f "$MIG/$m.sql" >/dev/null; done; }
+l61 l61a; fingerprint l61a "$WORK/fp51_before.txt"
+psqlq -d l61a -f "$DRAFTS/$P51.sql" >/dev/null && psqlq -d l61a -f "$DRAFTS/$P51.sql" >/dev/null && check ok ok "0051 applies and re-applies cleanly on 0001–0045"
+check "$(ro l61a "$VER")" OK "verify_0014a answers OK with 0051"
+run_suite l61a "$HERE/135_inventory_ledger.test.sql" 'ALL INVENTORY LEDGER TESTS PASSED' "OFF by default; on only by accounting managers with an opening account they choose; sales → cost of sales, receipts → goods received, shrinkage / revaluation → adjustments, transfers → nothing; reconciled after each step; off / on true-up; isolation; no money moved"
+# the inventory and POS suites with 0051 applied but OFF: nothing they assert changes
+for t in "122_inventory:ALL INVENTORY TESTS PASSED" "124_pos:ALL POS TESTS PASSED"; do
+  db="l61_${t%%_*}"; l61 "$db"; psqlq -d "$db" -f "$DRAFTS/$P51.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0045 + 0051 (off): ${t%%:*} suite"
+done
+l61 l61c; psqlq -d l61c -f "$DRAFTS/$P51.sql" >/dev/null
+if psqlq -d l61c -f "$DRAFTS/0051_rollback.sql" >"$WORK/l61c.out" 2>&1; then check ok ok "0051 rollback runs"; else head -3 "$WORK/l61c.out"; check failed ok "0051 rollback runs"; fi
+fingerprint l61c "$WORK/fp51_after.txt"
+if diff -u "$WORK/fp51_before.txt" "$WORK/fp51_after.txt" > "$WORK/fp51.diff"; then check ok ok "after the 0051 rollback the catalog is identical to 0045"
+else head -20 "$WORK/fp51.diff"; check different ok "after the 0051 rollback the catalog is identical to 0045"; fi
+psqlq -d l61c -f "$DRAFTS/$P51.sql" >/dev/null && check ok ok "0051 applies again after its rollback"
+if psqlq -d l61a -f "$DRAFTS/0051_rollback.sql" >"$WORK/l61a.out" 2>&1; then check ran refused "0051 rollback while inventory entries exist"; else
+  grep -q "BA0051 rollback" "$WORK/l61a.out" && check refused refused "0051 rollback refuses while inventory entries exist (nothing changed)"; fi
+run_suite l61a "$HERE/132_security_surface.test.sql" 'ALL SECURITY SURFACE TESTS PASSED' "with 0051: the same surface without a session"
+
+echo "== Scenario 62: the local drafts 0046–0051 together — in order, re-applied, suites, reverse rollback (LOCAL DRAFTS)"
+CHAIN=("$P46" "$P47" "$P48" "$P49" "$P50" "$P51")
+l62() { l61 "$1"; for d in "${CHAIN[@]}"; do psqlq -d "$1" -f "$DRAFTS/$d.sql" >/dev/null || return 1; done; }
+l61 l62a; fingerprint l62a "$WORK/fp62_45.txt"
+ok62=ok; for d in "${CHAIN[@]}"; do psqlq -d l62a -f "$DRAFTS/$d.sql" >/dev/null || { ok62="$d failed"; break; }; fingerprint l62a "$WORK/fp62_${d%%_*}.txt"; done
+check "$ok62" ok "0046 → 0051 apply in order on 0001–0045"
+for d in "${CHAIN[@]}"; do psqlq -d l62a -f "$DRAFTS/$d.sql" >/dev/null || ok62="$d re-apply failed"; done
+check "$ok62" ok "all six re-apply cleanly on top of each other"
+fingerprint l62a "$WORK/fp62_again.txt"
+if diff -q "$WORK/fp62_0051.txt" "$WORK/fp62_again.txt" >/dev/null; then check ok ok "re-applying all six changes nothing in the catalog"; else check different ok "re-applying all six changes nothing in the catalog"; fi
+check "$(ro l62a "$VER")" OK "verify_0014a answers OK with 0046–0051"
+# out-of-order rollbacks refuse while a later draft that builds on them is applied (nothing changed)
+for pair in "0048:0050" "0047:0049" "0046:0047"; do r=${pair%%:*}
+  if psqlq -d l62a -f "$DRAFTS/${r}_rollback.sql" >"$WORK/l62oo.out" 2>&1; then check ran refused "$r rollback with ${pair#*:} applied"; else
+    grep -q "BA$r rollback: draft" "$WORK/l62oo.out" && check refused refused "$r rollback refuses while ${pair#*:} is applied"; fi
+done
+fingerprint l62a "$WORK/fp62_after_refusals.txt"
+if diff -q "$WORK/fp62_0051.txt" "$WORK/fp62_after_refusals.txt" >/dev/null; then check ok ok "the refused rollbacks changed nothing"; else check different ok "the refused rollbacks changed nothing"; fi
+# reverse rollback on a clean chain: each step leaves the catalog exactly as before that draft
+prev=("$WORK/fp62_0050.txt" "$WORK/fp62_0049.txt" "$WORK/fp62_0048.txt" "$WORK/fp62_0047.txt" "$WORK/fp62_0046.txt" "$WORK/fp62_45.txt")
+i=0; for r in 0051 0050 0049 0048 0047 0046; do
+  if psqlq -d l62a -f "$DRAFTS/${r}_rollback.sql" >"$WORK/l62rb.out" 2>&1; then fingerprint l62a "$WORK/fp62_rb$r.txt"
+    if diff -q "${prev[$i]}" "$WORK/fp62_rb$r.txt" >/dev/null; then check ok ok "reverse rollback $r: catalog identical to before $r"; else diff "${prev[$i]}" "$WORK/fp62_rb$r.txt" | head -10; check different ok "reverse rollback $r: catalog identical to before $r"; fi
+  else head -3 "$WORK/l62rb.out"; check failed ok "reverse rollback $r runs"; fi
+  i=$((i+1)); done
+# the suites of every draft (and the platform / security sweeps) with all six applied, each on its own database
+for t in "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED" "130_assistant_writes:ALL ASSISTANT WRITES TESTS PASSED" "133_assistant_operations:ALL ASSISTANT OPERATIONS TESTS PASSED" \
+         "134_scheduler_controls:ALL SCHEDULER CONTROLS TESTS PASSED" "135_inventory_ledger:ALL INVENTORY LEDGER TESTS PASSED" "122_inventory:ALL INVENTORY TESTS PASSED" \
+         "124_pos:ALL POS TESTS PASSED" "132_security_surface:ALL SECURITY SURFACE TESTS PASSED"; do
+  db="l62_${t%%_*}"; l62 "$db" || check failed ok "chain for ${t%%:*}"
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0046–0051 together: ${t%%:*} suite"
+done
+
+echo "== Scenario 63: two-step verification in the database — 0052 (LOCAL DRAFT)"
+P52=0052_mfa
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0052")/$(ls "$MIG" | grep -c '^0052')" 0/0 "0052 is in no staging or production script and not in supabase/migrations"
+check "$(for f in $(ls "$DRAFTS"/00{46,47,48,49,50,51,52}_*.sql | grep -v _rollback); do grep -q '^-- STAGING-GATE: approval required' "$f" && echo g; done | grep -c g)" 7 "every draft 0046–0052 carries the STAGING-GATE line (none applied without approval once promoted)"
+l61 l63a; fingerprint l63a "$WORK/fp52_before.txt"; va52=$(verify l63a)
+psqlq -d l63a -f "$DRAFTS/$P52.sql" >/dev/null && psqlq -d l63a -f "$DRAFTS/$P52.sql" >/dev/null && check ok ok "0052 applies and re-applies cleanly on 0001–0045"
+check "$(ro l63a "$VER")" OK "verify_0014a answers OK with 0052 (its restrictive policy is accepted only in its exact form)"
+check "$(verify l63a)" "$va52" "verify_after_migrations unchanged by 0052 (policy counters count permissive policies; apply-migrations.sh compares it)"
+# the 0014a check still flags any OTHER extra policy on a tenant table, restrictive or not
+psqlq -d l63a -c "create policy ba_mfa_required_x on public.clients as restrictive for all to authenticated using (true)" >/dev/null
+check "$(ro l63a "$VER" | grep -c 'ba_mfa_required_x')" 1 "verify_0014a still flags another restrictive policy on a tenant table"
+psqlq -d l63a -c "drop policy ba_mfa_required_x on public.clients" >/dev/null
+run_suite l63a "$HERE/136_mfa.test.sql" 'ALL MFA TESTS PASSED' "A password-only session of a user with a verified factor is a member of no company (helpers false, RLS hides rows, writes refused); aal2 as before; no / unverified factor unaffected; isolation; grants"
+for t in "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED" "132_security_surface:ALL SECURITY SURFACE TESTS PASSED"; do
+  db="l63_${t%%_*}"; l61 "$db"; psqlq -d "$db" -f "$DRAFTS/$P52.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0045 + 0052 (no user has a factor): ${t%%:*} suite"
+done
+# on top of the whole chain 0046–0051
+l62 l63c && psqlq -d l63c -f "$DRAFTS/$P52.sql" >/dev/null && check ok ok "0052 applies on top of 0046–0051"
+run_suite l63c "$HERE/136_mfa.test.sql" 'ALL MFA TESTS PASSED' "with 0046–0052 together: 136_mfa suite"
+l62 l63d; psqlq -d l63d -f "$DRAFTS/$P52.sql" >/dev/null
+run_suite l63d "$HERE/133_assistant_operations.test.sql" 'ALL ASSISTANT OPERATIONS TESTS PASSED' "with 0046–0052 together: 133_assistant_operations suite"
+l61 l63r; psqlq -d l63r -f "$DRAFTS/$P52.sql" >/dev/null
+if psqlq -d l63r -f "$DRAFTS/0052_rollback.sql" >"$WORK/l63r.out" 2>&1; then check ok ok "0052 rollback runs"; else head -3 "$WORK/l63r.out"; check failed ok "0052 rollback runs"; fi
+fingerprint l63r "$WORK/fp52_after.txt"
+if diff -u "$WORK/fp52_before.txt" "$WORK/fp52_after.txt" > "$WORK/fp52.diff"; then check ok ok "after the 0052 rollback the catalog is identical to 0045"
+else head -20 "$WORK/fp52.diff"; check different ok "after the 0052 rollback the catalog is identical to 0045"; fi
+psqlq -d l63r -f "$DRAFTS/$P52.sql" >/dev/null && check ok ok "0052 applies again after its rollback"
+
+echo "== Scenario 64: read helpers scoped to the caller's permissions — 0053 (LOCAL DRAFT)"
+P53=0053_definer_helper_scope
+check "$(cat "$HERE/../../../scripts/staging/apply-migrations.sh" "$HERE/../../../scripts/production/"*.sh | grep -c "0053")/$(ls "$MIG" | grep -c '^0053')" 0/0 "0053 is in no staging or production script and not in supabase/migrations"
+check "$(grep -c '^-- STAGING-GATE: approval required' "$DRAFTS/$P53.sql")" 1 "0053 carries the STAGING-GATE line"
+l61 l64a; fingerprint l64a "$WORK/fp53_before.txt"; va53=$(verify l64a)
+psqlq -d l64a -f "$DRAFTS/$P53.sql" >/dev/null && psqlq -d l64a -f "$DRAFTS/$P53.sql" >/dev/null && check ok ok "0053 applies and re-applies cleanly on 0001–0045"
+check "$(ro l64a "$VER")" OK "verify_0014a answers OK with 0053"
+check "$(verify l64a)" "$va53" "verify_after_migrations unchanged by 0053"
+run_suite l64a "$HERE/137_helper_scope.test.sql" 'ALL HELPER SCOPE TESTS PASSED' "12 helpers: real answer with the permission; another company's user and a member without the permission get the 'not found' answer; triggers and server callers unchanged"
+# the module suites that use these helpers, with 0053 applied: same results as without it
+for t in "86_payables:ALL PAYABLES TESTS PASSED" "88_receivables:ALL RECEIVABLES TESTS PASSED" "90_bank:ALL BANK TESTS PASSED" "92_statements:ALL STATEMENTS TESTS PASSED" \
+         "102_workforce_hr:ALL WORKFORCE HR TESTS PASSED" "104_payroll:ALL PAYROLL TESTS PASSED" "120_banking:ALL BANKING TESTS PASSED" "122_inventory:ALL INVENTORY TESTS PASSED" \
+         "124_pos:ALL POS TESTS PASSED" "126_platform_flows:ALL PLATFORM FLOW TESTS PASSED" "132_security_surface:ALL SECURITY SURFACE TESTS PASSED"; do
+  db="l64_${t%%_*}"; l61 "$db"; psqlq -d "$db" -f "$DRAFTS/$P53.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0001–0045 + 0053: ${t%%:*} suite"
+done
+# on top of the whole chain 0046–0052
+l62 l64c && psqlq -d l64c -f "$DRAFTS/0052_mfa.sql" >/dev/null && psqlq -d l64c -f "$DRAFTS/$P53.sql" >/dev/null && check ok ok "0053 applies on top of 0046–0052"
+run_suite l64c "$HERE/137_helper_scope.test.sql" 'ALL HELPER SCOPE TESTS PASSED' "with 0046–0053 together: 137 suite (includes the aal1 session of a user with a factor)"
+for t in "135_inventory_ledger:ALL INVENTORY LEDGER TESTS PASSED" "136_mfa:ALL MFA TESTS PASSED"; do
+  db="l64_${t%%_*}"; l62 "$db"; psqlq -d "$db" -f "$DRAFTS/0052_mfa.sql" >/dev/null; psqlq -d "$db" -f "$DRAFTS/$P53.sql" >/dev/null
+  run_suite "$db" "$HERE/${t%%:*}.test.sql" "${t#*:}" "with 0046–0053 together: ${t%%:*} suite"
+done
+l61 l64r; psqlq -d l64r -f "$DRAFTS/$P53.sql" >/dev/null
+if psqlq -d l64r -f "$DRAFTS/0053_rollback.sql" >"$WORK/l64r.out" 2>&1; then check ok ok "0053 rollback runs"; else head -3 "$WORK/l64r.out"; check failed ok "0053 rollback runs"; fi
+fingerprint l64r "$WORK/fp53_after.txt"
+if diff -u "$WORK/fp53_before.txt" "$WORK/fp53_after.txt" > "$WORK/fp53.diff"; then check ok ok "after the 0053 rollback the catalog is identical to 0045"
+else head -20 "$WORK/fp53.diff"; check different ok "after the 0053 rollback the catalog is identical to 0045"; fi
+psqlq -d l64r -f "$DRAFTS/$P53.sql" >/dev/null && check ok ok "0053 applies again after its rollback"
+
 echo "== Scenario 9: a busy table makes 0005 fail fast (lock_timeout) with zero changes"
 base s9
 "${RUNAS[@]}" psql -X -q -h "$WORK" -p "$PORT" -U postgres -d s9 \

@@ -3,20 +3,24 @@
 -- =====================================================================
 -- ONE single SELECT over system catalogs (no table rows). Run after each
 -- step of supabase/RUNBOOK.md and compare with the "expected" column there.
+-- The policy counters count PERMISSIVE policies only: a RESTRICTIVE policy (draft 0052's ba_mfa_required)
+-- never grants anything, so it neither replaces a 0005 policy nor makes payments editable. Every policy
+-- created before 0052 is permissive, so the expected values in RUNBOOK §3 do not change.
 -- =====================================================================
 
 select
   (select count(*) from pg_policies
     where schemaname = 'public' and tablename in ('clients', 'documents', 'payments')
-      and policyname like 'ba\_%')                                        as ba_table_policies,       -- 0005: 10
+      and policyname like 'ba\_%' and permissive = 'PERMISSIVE')          as ba_table_policies,       -- 0005: 10
   (select count(*) from pg_policies
     where schemaname = 'public' and tablename in ('clients', 'documents', 'payments')
-      and policyname not like 'ba\_%')                                    as old_table_policies,      -- 0005: 0
+      and policyname not like 'ba\_%' and permissive = 'PERMISSIVE')      as old_table_policies,      -- 0005: 0
   (select count(*) from pg_policies
-    where schemaname = 'public' and tablename = 'document_deletion_audit') as audit_policies,         -- 0005: 2
+    where schemaname = 'public' and tablename = 'document_deletion_audit'
+      and permissive = 'PERMISSIVE')                                      as audit_policies,          -- 0005: 2
   (select count(*) from pg_policies
     where schemaname = 'public' and tablename = 'payments'
-      and cmd in ('UPDATE', 'DELETE', 'ALL'))                             as payment_edit_policies,   -- 0005: 0
+      and cmd in ('UPDATE', 'DELETE', 'ALL') and permissive = 'PERMISSIVE') as payment_edit_policies,  -- 0005: 0
   has_table_privilege('authenticated', 'public.payments', 'UPDATE')
     or has_table_privilege('authenticated', 'public.payments', 'DELETE') as payments_editable,       -- 0005: false
   (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace

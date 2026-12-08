@@ -8,9 +8,9 @@
  * Levels (approved architecture):
  *   0 consult · 1 recommend      — tools only, no action
  *   2 draft                      — creates a draft the user reviews (confirm)
- *   3 write                      — changes business data (confirm with before / after)          [Phase 3]
+ *   3 write                      — changes business data (confirm with before / after)          [Phase 3, draft 0047]
  *   4 important                  — sends emails / documents, issues invoices (reinforced, tap-only
- *                                  confirmation with recipients and amounts, 10-minute expiry)  [Phase 4]
+ *                                  confirmation with recipients and amounts, 10-minute expiry)  [Phase 4, draft 0047]
  *   5 screen-only                — money movements, collections, payroll close, roles, deletions:
  *                                  NEVER an action; only prepare_operation (a link to the screen).
  * Level 5 therefore has no ActionLevel on purpose: it cannot be registered.
@@ -26,7 +26,7 @@ import type { PermissionKey } from '@/lib/assistant/kit'
 
 export type ActionLevel = 'draft' | 'write' | 'important'
 export const ACTION_LEVELS: readonly ActionLevel[] = ['draft', 'write', 'important']
-export const ACTION_MODULES = ['studio', 'crm'] as const
+export const ACTION_MODULES = ['studio', 'crm', 'clients', 'catalog', 'documents', 'inventory', 'workforce', 'payables'] as const
 export type ActionModule = (typeof ACTION_MODULES)[number]
 
 export type ActionResult = { ok: true; link: string; missing: string[] } | { ok: false; error: string }
@@ -63,4 +63,15 @@ export async function runAction(registry: readonly ActionDef[], ctx: ActionConte
   const payload = action.payload.safeParse(rawPayload)
   if (!payload.success) return { ok: false, error: 'invalid_payload' }
   return action.execute(ctx, payload.data)
+}
+
+/**
+ * Permissions are checked when the action is PROPOSED (assistant_propose, 0046). They are checked AGAIN right before it
+ * runs: a role narrowed (or a membership suspended) between the proposal and the Confirm tap must not still execute it.
+ * Defence in depth — every module function / RLS policy the action calls keeps its own check as well.
+ */
+export async function stillAllowed(supabase: Pick<SupabaseClient, 'rpc'>, companyId: string, action: Pick<ActionDef, 'permissions'> | undefined): Promise<boolean> {
+  if (!action) return false
+  const checks = await Promise.all(action.permissions.map((permission) => supabase.rpc('has_permission', { target: companyId, permission })))
+  return checks.every((c) => !c.error && c.data === true)
 }

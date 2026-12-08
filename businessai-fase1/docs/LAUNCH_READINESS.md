@@ -1,5 +1,13 @@
 # Preparación para el lanzamiento (S9)
 
+> **Actualización 2026-12-07 (etapa de validación):** el plan vigente está en **`docs/LAUNCH_VALIDATION.md`**
+> (credenciales, pruebas de aceptación en Staging por módulo, auditoría de simuladores y bloqueos reales) y
+> **`docs/STAGING_PLAN_0046_0053.md`** (siguiente paso en Staging, ensayado en local 83 / 0). Desde S9: 0037–0045 ya
+> están **aplicadas en Staging** (runs 44179025000 … 44214925217); las pruebas de navegador con sesión ya se ejecutan
+> en local y en CI (30 suites; 2026-12-08: 30/30, 3,776/0 con 0053); los borradores 0046–0053 siguen sin aplicar (0053 corrige funciones auxiliares que respondían con el id de otra empresa). Las secciones 6, 8 y 10 de abajo se
+> conservan como historial de S9; donde contradigan a `LAUNCH_VALIDATION.md`, vale este último.
+> **BusinessAI sigue sin estar listo para producción.**
+
 **Conclusión honesta:** BusinessAI **no está listo para producción todavía**. La lógica de la plataforma
 (0001–0045) está implementada y probada **en local** de forma integral, pero faltan pruebas esenciales
 que este entorno no permite: la prueba de navegador **con sesión** contra la pila local (necesita el binario

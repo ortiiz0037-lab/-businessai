@@ -2,8 +2,9 @@ import { createClient } from '@supabase/supabase-js'
 import { getServiceRoleConfig } from '@/lib/env'
 
 /**
- * Service-role client: bypasses RLS. SERVER ONLY, and only for billing
- * writes (company_subscriptions, stripe_events) that users must not make.
+ * Service-role client: bypasses RLS. SERVER ONLY, and only for writes users must not make: billing
+ * (company_subscriptions, stripe_events) and the scheduler pass (/api/cron/run, CRON_SECRET; its functions
+ * refuse any signed-in user).
  */
 export function createAdminClient() {
   const { url, key } = getServiceRoleConfig()

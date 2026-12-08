@@ -2,6 +2,12 @@
 -- level CHECK, hard-coded assistant_propose). Refuses — changing nothing — when an action exists whose
 -- kind is not one of the six of 0041 or whose level is 'write' / 'important' (they would not fit 0041).
 begin;
+-- Roll back in reverse order: refuse while a later draft that builds on this one is still applied (nothing changed).
+do $$ begin
+  if to_regprocedure('public.assistant_decide_strong(uuid, uuid, text)') is not null or exists (select 1 from public.assistant_action_kinds where kind = 'inventory_po_draft') then
+    raise exception 'BA0046 rollback: draft 0047 or 0049 is still applied; roll it back first. Nothing was changed.';
+  end if;
+end $$;
 set local lock_timeout = '5s';
 do $$ begin
   if exists (select 1 from public.assistant_actions where kind not in ('studio_draft', 'crm_note', 'crm_task', 'studio_collection_letter', 'studio_payment_voucher', 'studio_edit')

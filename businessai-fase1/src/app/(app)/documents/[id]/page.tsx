@@ -17,6 +17,7 @@ import { PaymentExtrasFields } from '@/components/payment-extras-field'
 import { lifecycleAvailable, newIdempotencyKey } from '@/lib/documents/capabilities'
 import { SubmitButton } from '@/components/submit-button'
 import { QuoteConversion } from '@/components/quote-conversion'
+import { DocumentEmailPanel } from '@/components/document-email'
 
 type DocumentRow = {
   id: string
@@ -120,6 +121,8 @@ const doneMessages = (tr: Tr): Record<string, string> => ({
   cancelled: tr('Documento anulado. Se conserva en el historial con el motivo.', 'Document voided. It is kept in the history with the reason.'),
   payment: tr('Pago registrado.', 'Payment recorded.'),
   receipt: tr('Recibo creado.', 'Receipt created.'),
+  emailed: tr('Documento enviado por correo.', 'Document sent by e-mail.'),
+  email_already: tr('Este envío ya se había realizado; no se envió de nuevo.', 'This send had already been done; it was not sent again.'),
 })
 
 const actionErrors = (tr: Tr): Record<string, string> => ({
@@ -144,6 +147,16 @@ const actionErrors = (tr: Tr): Record<string, string> => ({
   receipt_amount_mismatch: tr('El recibo debe ser por la cantidad exacta del pago.', 'The receipt must be for the exact payment amount.'),
   receipt_payment_required: tr('El recibo necesita un pago válido de tu empresa.', 'The receipt needs a valid payment of your company.'),
   audit: tr('No se pudo registrar el historial del borrador; no se eliminó nada. Inténtalo nuevamente.', 'The draft history could not be recorded; nothing was deleted. Please try again.'),
+  email_review: tr('Marca la casilla de revisión antes de enviar.', 'Tick the review box before sending.'),
+  email_not_configured: tr('El envío de correos no está configurado en este entorno.', 'E-mail sending is not configured in this environment.'),
+  email_invalid: tr('El correo del destinatario no es válido.', 'The recipient e-mail is not valid.'),
+  client_has_no_email: tr('El cliente no tiene correo: escribe el destinatario.', 'The client has no e-mail: enter the recipient.'),
+  document_email_status: tr('Solo se envían facturas o cotizaciones emitidas.', 'Only issued invoices or quotes can be sent.'),
+  document_email_limit: tr('Se alcanzó el límite de 20 envíos de este documento hoy.', 'The limit of 20 sends of this document today was reached.'),
+  email_state_unknown: tr('Un envío anterior quedó sin confirmar; revisa el historial antes de reintentar.', 'An earlier send was not confirmed; check the history before retrying.'),
+  email_failed: tr('El proveedor de correo no aceptó el envío. Inténtalo más tarde.', 'The e-mail provider did not accept the send. Try again later.'),
+  email_log_unavailable: tr('El envío por correo aún no está disponible en este entorno.', 'Sending by e-mail is not available in this environment yet.'),
+  document_not_found: tr('No se encontró el documento.', 'The document was not found.'),
   save: tr('No se pudo completar la acción. Inténtalo nuevamente.', 'The action could not be completed. Please try again.'),
 })
 
@@ -237,6 +250,9 @@ export default async function DocumentDetailPage({
 
   const companyId: string = membership.company_id
   const role = membership.role as Role
+  // the send form only for who may send (document_email_start re-checks documents.edit on the server)
+  const { data: canEmailData } = await supabase.rpc('has_permission', { target: companyId, permission: 'documents.edit' })
+  const canEmail = canEmailData === true
   const doc = document as DocumentRow
   const meta = (doc.metadata ?? {}) as Record<string, unknown>
 
@@ -405,6 +421,9 @@ export default async function DocumentDetailPage({
             )}
           </div>
         )}
+
+        <DocumentEmailPanel supabase={supabase} doc={{ id: doc.id, company_id: companyId, document_type: doc.document_type ?? null, status: doc.status ?? null }}
+          clientEmail={(client as ClientRow | null)?.email ?? null} canSend={canEmail} tr={tr} locale={locale} />
 
         {/* Invoice: balance, payment form and payment history (not printed). */}
         {isInvoice && (

@@ -13,7 +13,7 @@ import { randomBytes, createHmac } from 'node:crypto'
 export const USERS = { 'owner@e2e.local': 'e1000000-0000-4000-8000-000000000001', 'admin@e2e.local': 'e1000000-0000-4000-8000-000000000002',
   'member@e2e.local': 'e1000000-0000-4000-8000-000000000003', 'other@e2e.local': 'e1000000-0000-4000-8000-000000000004' }
 
-export async function startStack({ root, port, pgrstBin, pgSocket, pgPort, db, publicKey, nextEnv = {}, extraUsers = {} }) {
+export async function startStack({ root, port, pgrstBin, pgSocket, pgPort, db, publicKey, nextEnv = {}, extraUsers = {}, serviceRole = false }) {
   const ALL = { ...USERS, ...extraUsers }
   if (!pgrstBin || !pgSocket?.startsWith('/')) throw new Error('Set PGRST_BIN and PG_SOCKET (a local unix-socket directory).')
   const APP = port, PGRST = port + 1, STUB = port + 2
@@ -36,9 +36,11 @@ export async function startStack({ root, port, pgrstBin, pgSocket, pgPort, db, p
     procs.push(p)
   }
   start('pgrst', pgrstBin, [join(work, 'postgrest.conf')], {})
-  start('stub', process.execPath, ['e2e/local-stack/auth-stub.mjs'], { STUB_PORT: String(STUB), PGRST_URL: `http://127.0.0.1:${PGRST}`, JWT_SECRET: SECRET, TEST_PASSWORD: PASSWORD, USERS: JSON.stringify(ALL), STORAGE_DIR: join(work, 'storage') })
+  start('stub', process.execPath, ['e2e/local-stack/auth-stub.mjs'], { STUB_PORT: String(STUB), PGRST_URL: `http://127.0.0.1:${PGRST}`, JWT_SECRET: SECRET, TEST_PASSWORD: PASSWORD, USERS: JSON.stringify(ALL), STORAGE_DIR: join(work, 'storage'), PG_SOCKET: pgSocket, PG_PORT: String(pgPort), PG_DB: db })
   start('next', 'npx', ['next', 'start', '-p', String(APP), '-H', '127.0.0.1'], { NODE_ENV: 'production', APP_ENV: 'development', NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${STUB}`,
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publicKey ?? ANON, NEXT_PUBLIC_APP_URL: BASE, STRIPE_SECRET_KEY: '', SUPABASE_SERVICE_ROLE_KEY: '', ...nextEnv })
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publicKey ?? ANON, NEXT_PUBLIC_APP_URL: BASE, STRIPE_SECRET_KEY: '',
+    // serviceRole: a service-role key signed with THIS run's secret (only for suites of server jobs, e.g. the scheduler)
+    SUPABASE_SERVICE_ROLE_KEY: serviceRole ? jwt({ role: 'service_role', iss: 'e2e-local', iat: now, exp: now + 7200 }) : '', ...nextEnv })
   const alive = (p) => { try { process.kill(-p.pid, 0); return true } catch { return false } }
   const kill = (sig) => { for (const p of procs) try { process.kill(-p.pid, sig) } catch { /* gone */ } }
   let stopped = false
@@ -77,5 +79,7 @@ export async function startStack({ root, port, pgrstBin, pgSocket, pgPort, db, p
   }
   // a short-lived access token of a test user (the benchmark's in-process engine runs with it, exactly like a signed-in session)
   const tokenFor = (email, ttl = 3600) => { const t = Math.floor(Date.now() / 1000); return jwt({ sub: ALL[email], email, role: 'authenticated', aud: 'authenticated', iat: t, exp: t + ttl }) }
-  return { BASE, PASSWORD, logs, stop, work, api, count, admin, tokenFor, ANON, STUB_URL: `http://127.0.0.1:${STUB}`, PGRST_URL: `http://127.0.0.1:${PGRST}` }
+  // serviceKey: a service-role key of THIS run only (operator scripts tested against the stack, e.g. scripts/ops/mfa-reset.mjs)
+  const serviceKey = () => jwt({ role: 'service_role', iss: 'e2e-local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 600 })
+  return { BASE, PASSWORD, logs, stop, work, api, count, admin, tokenFor, serviceKey, ANON, STUB_URL: `http://127.0.0.1:${STUB}`, PGRST_URL: `http://127.0.0.1:${PGRST}` }
 }

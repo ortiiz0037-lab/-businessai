@@ -330,7 +330,7 @@ try {
   await vp.goto(`${BASE}/login`); await vp.fill('input[name="email"]', 'member@e2e.local'); await vp.fill('input[name="password"]', PASSWORD)
   await Promise.all([vp.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 }), vp.click('form button[type="submit"]')])
   await open(BASE, vp, '/dashboard'); await openWidget(vp)
-  const mic = vp.locator('[data-testid="assistant-chat"] form button[aria-pressed]')
+  const mic = vp.locator('[data-testid="assistant-chat"] [data-testid="assistant-mic"]')
   await mic.dispatchEvent('pointerdown')
   check(await vp.getByTestId('voice-consent').isVisible() && await vp.evaluate(() => window.__rec.started) === 0, 'Voice: A13 — a privacy notice is shown and the microphone stays off until the user accepts')
   await shot(vp, 'voice-consent')

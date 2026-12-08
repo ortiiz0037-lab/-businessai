@@ -271,3 +271,25 @@ export async function createReceipt(formData: FormData) {
   refresh(ctx.doc.id)
   redirect(`/documents/${receipt.id}?done=receipt`)
 }
+
+/**
+ * E-mails an issued invoice or quote to the client (draft 0047: logged once per idempotency key, at most 20 per
+ * document a day). The user reviews recipient and message on the document screen and ticks the review box.
+ */
+export async function sendDocumentByEmail(formData: FormData) {
+  const id = text(formData, 'id')
+  const idem = text(formData, 'idem')
+  const { supabase, user } = await session()
+  const ctx = await loadContext(supabase, user, id)
+  if (!ctx) redirect('/documents?error=not_found')
+  if (formData.get('reviewed') !== 'yes') redirect(`/documents/${id}?actionError=email_review`)
+  if (!UUID_RE.test(idem)) redirect(`/documents/${id}?actionError=save`)
+  const { sendDocumentEmail } = await import('@/lib/documents/send-email')
+  const r = await sendDocumentEmail(supabase, {
+    documentId: id, companyId: ctx.doc.company_id, recipient: text(formData, 'recipient') || null, message: text(formData, 'message').slice(0, 1000) || null,
+    origin: 'screen', idempotencyKey: idem,
+  })
+  revalidatePath(`/documents/${id}`)
+  if (!r.ok) redirect(`/documents/${id}?actionError=${r.error}`)
+  redirect(`/documents/${id}?done=${r.status === 'already_sent' ? 'email_already' : 'emailed'}`)
+}

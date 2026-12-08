@@ -1,0 +1,44 @@
+name: Staging scheduler pass (manual)
+
+# One pass of the scheduler (/api/cron/run) against STAGING. Vercel runs the crons of vercel.json only on PRODUCTION
+# deployments, so Staging needs this caller. Started by the label `staging:scheduler-pass` on the pull request (works
+# from the branch, like the other staging workflows) or, once merged, by "Run workflow". The schedule below stays
+# commented until the owner decides to run the scheduler in Staging on its own (schedules run only from the default branch).
+# Needs: variable STAGING_URL (app origin) and secret STAGING_CRON_SECRET (the same value as CRON_SECRET of the
+# Staging deployment, ≥ 32 characters). Prints the HTTP status and per-job counts only, never the secret.
+# Refuses the production hosts. Without draft 0048 applied in Staging the app answers 503 scheduler_unavailable.
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+  # schedule:
+  #   - cron: '23 * * * *'   # hourly at :23 UTC — enable only after the owner approves running it in Staging
+
+permissions:
+  contents: read
+
+jobs:
+  pass:
+    concurrency: staging-scheduler
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'staging:scheduler-pass' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: businessai-fase1
+    env:
+      SCHEDULER_URL: ${{ vars.STAGING_URL }}
+      CRON_SECRET: ${{ secrets.STAGING_CRON_SECRET }}
+      EXPECT_ENV: staging
+      PRODUCTION_HOSTS: mybusinessai.site,www.mybusinessai.site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: One scheduler pass
+        run: node scripts/scheduler/trigger-pass.mjs

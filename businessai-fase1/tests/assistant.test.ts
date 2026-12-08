@@ -216,7 +216,20 @@ describe('tool registry', () => {
     }
   })
   it('only the tools the role and plan allow are offered', () => {
-    expect(toolsFor(OWNER).map((t) => t.name)).toEqual(TOOL_NAMES)
+    // levels 3 / 4 (draft 0047) are offered only where the database has them
+    const ops = ['propose_purchase_order_draft', 'propose_stock_adjustment', 'propose_reorder_settings', 'propose_shift', 'propose_employee_update', 'propose_bill_draft', 'propose_vendor']
+    const writes = ['propose_client_update', 'propose_catalog_item_update', 'propose_opportunity_move', 'propose_document_issue', 'propose_document_email', ...ops]
+    expect(toolsFor(OWNER).map((t) => t.name)).toEqual(TOOL_NAMES.filter((n) => !writes.includes(n)))
+    // 0047 without 0049: the operations proposals are not offered (their kinds are not registered)
+    expect(toolsFor({ ...OWNER, features: { ...OWNER.features, assistantWrites: true } }).map((t) => t.name)).toEqual(TOOL_NAMES.filter((n) => !ops.includes(n)))
+    const kinds = ['inventory_po_draft', 'inventory_adjustment', 'inventory_reorder_update', 'workforce_shift_create', 'workforce_employee_update', 'payables_bill_draft', 'payables_vendor_create', 'payables_vendor_update']
+    expect(toolsFor({ ...OWNER, features: { ...OWNER.features, assistantWrites: true, kinds } }).map((t) => t.name)).toEqual(TOOL_NAMES)
+    // each proposal needs its own permission: without inventory.operate no purchase order or adjustment; vendor create OR update suffices
+    const noInv = toolsFor({ ...OWNER, perms: { ...OWNER.perms, 'inventory.operate': false, 'payables.manage': false }, features: { ...OWNER.features, assistantWrites: true, kinds } }).map((t) => t.name)
+    expect(noInv).not.toContain('propose_purchase_order_draft')
+    expect(noInv).not.toContain('propose_stock_adjustment')
+    expect(noInv).toContain('propose_vendor')
+    expect(toolsFor({ ...MEMBER, features: { ...MEMBER.features, assistantWrites: true, kinds } }).map((t) => t.name).filter((n) => ops.includes(n) || n === 'search_vendors')).toEqual([])
     const member = toolsFor(MEMBER).map((t) => t.name)
     expect(member).toEqual(expect.arrayContaining(['list_documents', 'propose_studio_draft', 'calculate']))
     for (const n of ['list_invoices', 'list_bills', 'get_budget_status', 'get_income_statement', 'list_employees', 'get_attendance_report']) expect(member).not.toContain(n)

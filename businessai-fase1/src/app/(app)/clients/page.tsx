@@ -174,6 +174,10 @@ export default async function ClientsPage({
               {tr('Guarda la información de tus clientes y úsala después para preparar cotizaciones, facturas, documentos y seguimiento de cobros.',
                 'Keep your clients\' details and reuse them for quotes, invoices, documents and collections.')}
             </p>
+            <div className="mt-4 flex flex-wrap gap-2 text-sm">
+              <a href="/api/clients/export" data-testid="clients-export" className="btn-secondary">{tr('Exportar CSV', 'Export CSV')}</a>
+              <Link href="/clients/import" data-testid="clients-import-link" className="btn-secondary">{tr('Importar CSV', 'Import CSV')}</Link>
+            </div>
           </div>
           <div className="rounded-2xl border border-white/10 bg-card/[0.06] px-6 py-5">
             <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-accent">{term ? tr('Resultados', 'Results') : tr('Clientes registrados', 'Clients')}</p>

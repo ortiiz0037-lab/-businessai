@@ -72,7 +72,8 @@ export function startLlmDouble({ port, apiKey }) {
       const es = !/Answer in English/.test(JSON.stringify(body.system))
       const msgs = body.messages
       const last = msgs[msgs.length - 1]
-      const question = String([...msgs].reverse().find((m) => m.role === 'user' && typeof m.content === 'string' && !/^VERIFICATION FAILED/.test(m.content))?.content ?? '').toLowerCase()
+      const rawQuestion = String([...msgs].reverse().find((m) => m.role === 'user' && typeof m.content === 'string' && !/^VERIFICATION FAILED/.test(m.content))?.content ?? '')
+      const question = rawQuestion.toLowerCase()
       const results = Array.isArray(last.content) ? last.content.filter((b) => b.type === 'tool_result') : []
       const rewrite = typeof last.content === 'string' && /^VERIFICATION FAILED/.test(last.content)
       if (/sobrecarga/.test(question) && body.model === 'claude-opus-5-5') return error(529, 'overloaded_error', 'Overloaded')
@@ -117,8 +118,17 @@ export function startLlmDouble({ port, apiKey }) {
       if (/n[oó]minas|payroll runs/.test(q)) return respond(res, body, [tool('list_payroll_runs', {})], 'tool_use')
       if (/mi equipo|my team/.test(q)) return respond(res, body, [tool('list_team_members', {})], 'tool_use')
       if (/suscripci[oó]n|subscription/.test(q)) return respond(res, body, [tool('get_subscription_status', {})], 'tool_use')
+      // generic: «herramienta <name> <json>» calls exactly that tool with those arguments (operations E2E, draft 0049)
+      const direct = /^herramienta ([a-z_]+) (\{.*\})\s*$/i.exec(rawQuestion)
+      if (direct) { try { return respond(res, body, [tool(direct[1], JSON.parse(direct[2]))], 'tool_use') } catch { /* not JSON: fall through */ } }
       // S4 scenarios (before the generic rules below)
       const id = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(q)?.[0]
+      // Phases 3 / 4 (draft 0047): level-3 changes and level-4 important actions, always as proposals
+      if (/cambia el tel[eé]fono|change the phone/.test(q) && id) return respond(res, body, [tool('propose_client_update', { client_id: id, changes: { phone: /(?:\ba|\bto) ([0-9][0-9-]*)\s*$/.exec(q)?.[1] ?? '787-555-0199' } })], 'tool_use')
+      if (/cambia el precio|change the price/.test(q) && id) return respond(res, body, [tool('propose_catalog_item_update', { item_id: id, price: /(?:\ba|\bto) ([0-9][0-9.]*)\s*$/.exec(q)?.[1] ?? '1.00' })], 'tool_use')
+      if (/mueve la oportunidad|move the opportunity/.test(q) && id) return respond(res, body, [tool('propose_opportunity_move', { opportunity_id: id, stage: /a la etapa (\S+)|to stage (\S+)/.exec(q)?.slice(1).find(Boolean) ?? 'won' })], 'tool_use')
+      if (/emite el documento|issue the document/.test(q) && id) return respond(res, body, [tool('propose_document_issue', { document_id: id })], 'tool_use')
+      if (/env[ií]a por correo|e-mail the document/.test(q) && id) return respond(res, body, [tool('propose_document_email', { document_id: id, message: es ? 'Gracias por su preferencia.' : 'Thank you.' })], 'tool_use')
       if (/edita|edit /.test(q) && id) return respond(res, body, [tool('read_studio_document', { document_id: id })], 'tool_use')
       if (/carta de cobro|collection letter/.test(q) && id) return respond(res, body, [tool('propose_collection_letter', { invoice_id: id })], 'tool_use')
       if (/comprobante|voucher/.test(q) && id) return respond(res, body, [tool('propose_payment_voucher', { bill_id: id })], 'tool_use')

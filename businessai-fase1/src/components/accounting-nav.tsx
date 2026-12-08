@@ -10,6 +10,7 @@ export function AccountingNav({ tr, current }: { tr: Tr; current: string }) {
     ['/accounting/trial-balance', tr('Balance de comprobación', 'Trial balance')],
     ['/accounting/accounts', tr('Catálogo de cuentas', 'Chart of accounts')],
     ['/accounting/periods', tr('Periodos e historial', 'Periods and history')],
+    ['/accounting/inventory', tr('Inventario contable', 'Inventory accounting')],
   ]
   return (
     <nav aria-label={tr('Contabilidad', 'Accounting')} className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">

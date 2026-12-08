@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { supabaseUrl } from '@/lib/env'
 import { NextResponse, type NextRequest } from 'next/server'
+import { needsSecondFactor } from '@/lib/auth/mfa'
 
 // Páginas públicas: autenticación y páginas informativas (precios y textos legales).
 const PUBLIC = ['/login', '/signup', '/register', '/forgot-password', '/invite', '/clock/link', '/kiosk', '/auth', '/precios', '/terminos', '/privacidad']
@@ -13,6 +14,8 @@ const MACHINE_ROUTES = ['/api/stripe/webhook', '/api/banking/webhooks/plaid',
   // POS (0044): provider webhooks (each verifies its provider's signature), the local bridge (bearer token)
   // and the recovery job (POS_CRON_SECRET); they write only through the server-signed functions
   '/api/pos/webhooks/square', '/api/pos/webhooks/clover', '/api/pos/webhooks/shopify', '/api/pos/webhooks/lightspeed_x', '/api/pos/bridge', '/api/pos/recover',
+  // the scheduler pass (CRON_SECRET, draft 0048)
+  '/api/cron/run',
   // read-only Auth configuration health (no secrets, no personal data): checked by staging-preview-auth.yml
   '/api/health/auth']
 
@@ -70,6 +73,15 @@ export async function updateSession(request: NextRequest) {
   }
 
   if (!isAuthed && !isPublic) return redirectTo('/login', path)
+  // a session that only passed the password of a user with a second factor goes to the code step first (the
+  // database also refuses company data to it, draft 0052); API routes answer 401 instead of a redirect
+  if (isAuthed && !isPublic && (data?.claims as { aal?: string } | undefined)?.aal !== 'aal2') {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+    if (needsSecondFactor(aal)) {
+      if (path.startsWith('/api/')) return NextResponse.json({ error: 'mfa_required' }, { status: 401 })
+      return redirectTo('/login/mfa', path + request.nextUrl.search)
+    }
+  }
   if (isAuthed && (path === '/login' || path === '/signup')) return redirectTo('/dashboard')
 
   response.headers.set('Cache-Control', 'private, no-store')

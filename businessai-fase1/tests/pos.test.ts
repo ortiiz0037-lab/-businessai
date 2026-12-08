@@ -217,7 +217,14 @@ describe('server signatures, tokens and configuration', () => {
     const base = { POS_SERVER_KEYS: `k1:${Buffer.alloc(32, 1).toString('base64')}`, POS_TOKEN_KEYS: `t1:${Buffer.alloc(32, 2).toString('base64')}`, SQUARE_APPLICATION_ID: 'id', SQUARE_APPLICATION_SECRET: 's' }
     expect(readPosConfig({ ...base, APP_ENV: 'development', SQUARE_BASE_URL: 'http://127.0.0.1:9' }).square).toMatchObject({ configured: true, environment: 'test_double' })
     expect(readPosConfig({ ...base, APP_ENV: 'production', SQUARE_BASE_URL: 'http://127.0.0.1:9' }).square).toMatchObject({ configured: false, reason: 'invalid_base_url' })
-    expect(readPosConfig({ ...base, APP_ENV: 'production' }).square).toMatchObject({ configured: true, environment: 'sandbox', baseURL: 'https://connect.squareupsandbox.com' })
+    expect(readPosConfig({ ...base, APP_ENV: 'staging' }).square).toMatchObject({ configured: true, environment: 'sandbox', baseURL: 'https://connect.squareupsandbox.com' })
+    // production never falls back to the sandbox (fictitious sales shown as connected): SQUARE_ENV=production is required
+    expect(readPosConfig({ ...base, APP_ENV: 'production' }).square).toMatchObject({ configured: false, reason: 'sandbox_in_production' })
+    expect(readPosConfig({ ...base, APP_ENV: 'production', SQUARE_ENV: 'Production ' }).square).toMatchObject({ configured: false, reason: 'sandbox_in_production' })
+    expect(readPosConfig({ ...base, APP_ENV: 'production', SQUARE_ENV: 'production' }).square).toMatchObject({ configured: true, environment: 'production', baseURL: 'https://connect.squareup.com' })
+    const clover = { ...base, CLOVER_WEBHOOK_AUTH_CODE: 'c', CLOVER_BASE_URL: 'https://apisandbox.dev.clover.com' }
+    expect(readPosConfig({ ...clover, APP_ENV: 'staging' }).clover).not.toBeNull()
+    expect(readPosConfig({ ...clover, APP_ENV: 'production' }).clover).toBeNull()
   })
   it('database errors become messages in both languages', () => {
     expect(posErrorCode({ message: 'POS_APPROVAL_REQUIRED' })).toBe('pos_approval_required'); expect(posErrorCode({ code: '42501', message: 'x' })).toBe('forbidden')

@@ -176,3 +176,16 @@ export async function saveCollectionSettings(formData: FormData) {
   refresh()
   go(back, { done: 'settings' })
 }
+
+/** Automatic sending of the prepared reminders by the scheduler (draft 0048); OFF by default. */
+export async function setReminderAutoSend(formData: FormData) {
+  const back = backTo(formData, '/receivables/settings')
+  const enabled = text(formData, 'auto_send') === 'on'
+  if (enabled && text(formData, 'confirm') !== 'yes') go(back, { error: 'auto_send_confirm' })
+  const { supabase, companyId } = await company()
+  const { error } = await supabase.rpc('ar_set_auto_send', { target: companyId, enabled })
+  if (error) go(back, { error: /does not exist|PGRST202/i.test(`${error.message} ${error.code}`) ? 'auto_send_unavailable' : arErrorCode(error) })
+  refresh()
+  go(back, { done: enabled ? 'auto_send_on' : 'auto_send_off' })
+}
+

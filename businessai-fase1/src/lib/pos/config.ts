@@ -59,6 +59,8 @@ export function readPosConfig(env: Record<string, string | undefined> = process.
     const se = env.SQUARE_ENV === 'production' ? 'production' : 'sandbox'
     const override = (env.SQUARE_BASE_URL ?? '').trim()
     if (override && !baseUrlAllowed(override, ae)) square = { configured: false, reason: 'invalid_base_url' }
+    // in production only Square's production environment (a missing SQUARE_ENV would mean the sandbox: fictitious sales)
+    else if (ae === 'production' && (se !== 'production' || /sandbox/i.test(override))) square = { configured: false, reason: 'sandbox_in_production' }
     else {
       const testDouble = !!override && new URL(override).protocol === 'http:'
       const base = (override || SQUARE[se]).replace(/\/$/, '')
@@ -72,7 +74,7 @@ export function readPosConfig(env: Record<string, string | undefined> = process.
     core,
     square,
     shopifySecret: core ? (env.SHOPIFY_API_SECRET ?? '').trim() || null : null,
-    clover: core && cloverCode && baseUrlAllowed(cloverBase, ae) ? { authCode: cloverCode, baseURL: cloverBase.replace(/\/$/, ''), testDouble: cloverBase.startsWith('http:') } : null,
+    clover: core && cloverCode && baseUrlAllowed(cloverBase, ae) && !(ae === 'production' && /sandbox/i.test(cloverBase)) ? { authCode: cloverCode, baseURL: cloverBase.replace(/\/$/, ''), testDouble: cloverBase.startsWith('http:') } : null,
     lightspeedSecret: core ? (env.LIGHTSPEED_CLIENT_SECRET ?? '').trim() || null : null,
     shopifyBase: (env.SHOPIFY_BASE_URL ?? '').trim() && baseUrlAllowed((env.SHOPIFY_BASE_URL ?? '').trim(), ae) ? (env.SHOPIFY_BASE_URL ?? '').trim().replace(/\/$/, '') : null,
     lightspeedBase: (env.LIGHTSPEED_BASE_URL ?? '').trim() && baseUrlAllowed((env.LIGHTSPEED_BASE_URL ?? '').trim(), ae) ? (env.LIGHTSPEED_BASE_URL ?? '').trim().replace(/\/$/, '') : null,

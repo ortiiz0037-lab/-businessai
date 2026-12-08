@@ -1,7 +1,8 @@
 /** Clients: search and client file. (SERVER ONLY; rules in src/lib/assistant/tools.ts.) */
 import { z } from 'zod'
 import { centsToDecimal } from '@/lib/intelligence/facts'
-import { def, uuid, limit, cap, money, numericToCents, fail, dbFail, term, out } from '@/lib/assistant/kit'
+import { def, uuid, limit, cap, money, numericToCents, fail, dbFail, term, out, propose } from '@/lib/assistant/kit'
+import { defineAction } from '@/lib/assistant/actions'
 
 export const clients = def({
   name: 'search_clients',
@@ -51,3 +52,66 @@ export const client = def({
   },
 })
 
+
+
+// ------------------------------------------------------------- level 3: change a client's contact data (Phase 3)
+const CLIENT_FIELDS = ['business_name', 'email', 'phone', 'address', 'city', 'state', 'postal_code'] as const
+type ClientField = (typeof CLIENT_FIELDS)[number]
+const CLIENT_MAX: Record<ClientField, number> = { business_name: 160, email: 160, phone: 40, address: 240, city: 80, state: 80, postal_code: 20 }
+const CLIENT_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const fieldValue = z.string().max(240).nullable()
+
+export const proposeClientUpdate = def({
+  name: 'propose_client_update',
+  description: 'PROPOSE a change to a client\'s contact data (business name, email, phone, address, city, state, postal code). Read the client first with get_client. Only the fields you pass change; pass null to clear one. The user sees BEFORE and AFTER and must press Confirm; nothing changes until then, and the change is refused if the client was edited meanwhile. Never for names of documents already issued (they keep their own copy).',
+  schema: z.object({ client_id: uuid, changes: z.object(Object.fromEntries(CLIENT_FIELDS.map((f) => [f, fieldValue.optional()])) as Record<ClientField, z.ZodOptional<typeof fieldValue>>).strict() }).strict(),
+  minTier: 'P1',
+  allowed: (a) => a.perms['clients.edit'] && a.features.assistantWrites === true,
+  async run(ctx, input) {
+    const { data, error } = await ctx.supabase.from('clients').select(`id, name, ${CLIENT_FIELDS.join(', ')}`).eq('company_id', ctx.companyId).eq('id', input.client_id).maybeSingle(); dbFail(error)
+    if (!data) fail('not_found')
+    const cur = data as unknown as Record<string, string | null> & { name: string }
+    const before: Record<string, string | null> = {}, after: Record<string, string | null> = {}
+    for (const f of CLIENT_FIELDS) {
+      const raw = (input.changes as Record<string, string | null | undefined>)[f]
+      if (raw === undefined) continue
+      const v = raw === null ? null : raw.replace(/[<>]/g, '').trim() || null
+      if (v && v.length > CLIENT_MAX[f]) fail('too_long')
+      if (f === 'email' && v && !CLIENT_EMAIL.test(v)) fail('email_invalid')
+      if ((cur[f] ?? null) === v) continue
+      before[f] = cur[f] ?? null; after[f] = v
+    }
+    if (!Object.keys(after).length) fail('nothing_to_change')
+    const summary = `${ctx.locale === 'en' ? 'Update client' : 'Actualizar cliente'} · ${cur.name}: ${Object.keys(after).join(', ')}`
+    const id = await propose(ctx, 'client_update', summary, { target: { client_id: input.client_id, name: cur.name }, before, after })
+    return out({ action_id: id, status: 'awaiting_user_confirmation', level: 'write', client: cur.name, before, after }, { action_id: 'text', client: 'text' },
+      { source: 'assistant_propose', complete: true, note: 'Shown to the user with BEFORE / AFTER and Confirm / Cancel. Not changed yet.' })
+  },
+})
+
+const ClientUpdatePayload = z.object({
+  target: z.object({ client_id: z.uuid(), name: z.string().max(160) }).strict(),
+  before: z.partialRecord(z.enum(CLIENT_FIELDS), z.string().max(240).nullable()),
+  after: z.partialRecord(z.enum(CLIENT_FIELDS), z.string().max(240).nullable()),
+}).strict()
+
+export const actions = [defineAction({
+  kind: 'client_update', module: 'clients', level: 'write', permissions: ['clients.edit'], payload: ClientUpdatePayload,
+  async execute(ctx, p) {
+    const fields = Object.keys(p.after) as ClientField[]
+    if (!fields.length || fields.some((f) => !(f in p.before))) return { ok: false, error: 'invalid_payload' }
+    const { data, error } = await ctx.supabase.from('clients').select(`id, ${CLIENT_FIELDS.join(', ')}`).eq('company_id', ctx.companyId).eq('id', p.target.client_id).maybeSingle()
+    if (error || !data) return { ok: false, error: 'not_found' }
+    const cur = data as unknown as Record<string, string | null>
+    // applied only over the values the user saw: a change made meanwhile is never overwritten
+    if (fields.some((f) => (cur[f] ?? null) !== (p.before[f] ?? null))) return { ok: false, error: 'changed_meanwhile' }
+    const patch = Object.fromEntries(fields.map((f) => [f, p.after[f] ?? null]))
+    if (patch.email && !CLIENT_EMAIL.test(String(patch.email))) return { ok: false, error: 'invalid_payload' }
+    let q = ctx.supabase.from('clients').update({ ...patch, updated_at: new Date().toISOString() }).eq('company_id', ctx.companyId).eq('id', p.target.client_id)
+    for (const f of fields) q = p.before[f] === null ? q.is(f, null) : q.eq(f, p.before[f] as string)
+    const { data: upd, error: ue } = await q.select('id')
+    if (ue) return { ok: false, error: ue.code === '42501' || /FORBIDDEN|permission/i.test(ue.message) ? 'forbidden' : 'save_failed' }
+    if (!upd?.length) return { ok: false, error: 'changed_meanwhile' }
+    return { ok: true, link: `/clients/${p.target.client_id}`, missing: [] }
+  },
+})]

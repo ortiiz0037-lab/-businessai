@@ -7,14 +7,19 @@
 import { revalidatePath } from 'next/cache'
 import { archiveConversation, assistantStatus, decideAction, listConversations, loadConversation, renameConversation, retryAction } from '@/lib/assistant/service'
 
-export async function assistantDecide(input: { actionId: string; decision: 'confirm' | 'cancel'; requestKey: string }) {
+export async function assistantDecide(input: { actionId: string; decision: 'confirm' | 'cancel'; requestKey: string; digest?: string }) {
   const r = await decideAction(input)
-  if (r.status === 'executed') revalidatePath('/studio')
+  if (r.status === 'executed') refreshAfterAction(r.link)
   return r
+}
+/** the screens a confirmed action may have changed (Studio, clients, catalog, CRM, documents) */
+function refreshAfterAction(link: string | undefined) {
+  revalidatePath('/studio')
+  for (const p of ['/clients', '/catalog', '/crm', '/documents', '/dashboard']) if (link?.startsWith(p)) revalidatePath(p, 'layout')
 }
 export async function assistantRetry(input: { actionId: string }) {
   const r = await retryAction(input)
-  if (r.status === 'executed') revalidatePath('/studio')
+  if (r.status === 'executed') refreshAfterAction(r.link)
   return r
 }
 export async function assistantLoad(id: string) { return loadConversation(id) }

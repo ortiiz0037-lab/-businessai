@@ -88,10 +88,26 @@ y el libro mayor (0023) no tiene cuenta de inventario ni costo de ventas automá
   informativo, no contabilizado**;
 - **no** crea asientos ni un segundo sistema contable, y no cambia cómo Gastos contabiliza.
 
-**Preparado, no implementado** (requiere decisión del propietario y su contador): inventario
-perpetuo contable — compras de mercancía a una cuenta de activo «Inventario» (1300) en vez de a
-gasto, costo de ventas (5000) al dar salida, y ajustes/revaluaciones contra una cuenta de
-diferencias; cierre de periodos coherente con la valoración elegida.
+**Inventario perpetuo contable — borrador 0051, en local, sin commit, APAGADO por defecto.**
+`supabase/drafts/0051_inventory_ledger.sql` (rollback `0051_rollback.sql`, que se niega si ya hay asientos de
+inventario). Lo activa en `/accounting/inventory` quien tenga `accounting.manage` y `accounting.post`, con casilla de
+confirmación y eligiendo la cuenta contrapartida del saldo inicial (capital, pasivo o activo):
+
+| Movimiento | Asiento (al costo promedio del movimiento, centavos exactos) |
+|---|---|
+| Venta (factura o punto de venta) / devolución de cliente | Costo de ventas (inventario) ↔ Inventario (1300) |
+| Recepción de compra / devolución a proveedor | Inventario ↔ Mercancía recibida por facturar (2050). La factura del suplidor la cancela si la categoría de mercancía se asigna a esa cuenta (decisión del usuario; no se cambia sola). |
+| Ajustes, daños, pérdidas, no vendible, conteos, revaluación | Ajustes de inventario (5100) ↔ Inventario |
+| Corrección | la cuenta del movimiento corregido (una venta vuelve a costo de ventas) |
+| Transferencia entre sucursales | nada |
+
+- Activar registra un asiento de apertura = valor en libros − saldo de Inventario; desactivar detiene los asientos
+  (lo registrado no cambia); reactivar ajusta la diferencia igual. Un mes cerrado no se reabre: se fecha hoy.
+- Solo costo promedio: FIFO no se ofrece para contabilizar porque la revaluación de 0043 cambia las capas sin
+  registrar el cambio de valor FIFO. No se decide ningún criterio fiscal.
+- La página concilia valor en libros contra el saldo de Inventario y muestra costo de ventas y ajustes.
+- Pruebas: SQL `135_inventory_ledger` (35), escenario 61 del arnés (122 y 124 con 0051 apagado, rollback idéntico
+  y su negativa, 132), E2E `npm run test:e2e:inventory-ledger` (12), también en CI.
 
 ## 5. Probado
 
@@ -121,7 +137,7 @@ diferencias; cierre de periodos coherente con la valoración elegida.
 ## 7. Hoja de ruta
 
 1. ~~Aprobación de 0043 en Staging~~: aplicada en Staging el 2026-11-17 (run 44194898447). Production: pendiente de autorización aparte.
-2. Inventario perpetuo contable (decisión del propietario, punto 4).
+2. Inventario perpetuo contable: implementado como borrador 0051 (apagado por defecto; ver §4). Pendiente: aprobación para Staging.
 3. Documento de orden de compra en Document Studio (bloque de líneas desde la orden).
 4. ~~Punto de venta (S8)~~: hecho en 0044 (`docs/POS.md`).
 5. Lotes / series / caducidad; etiquetas con código de barras imprimibles.

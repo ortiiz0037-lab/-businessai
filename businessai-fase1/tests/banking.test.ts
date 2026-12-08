@@ -36,6 +36,13 @@ describe('configuration', () => {
     expect(readBankingConfig({ ...ENV, APP_ENV: 'production', PLAID_BASE_URL: 'http://127.0.0.1:9' })).toMatchObject({ configured: false, reason: 'invalid_base_url' })
     expect(readBankingConfig({ ...ENV, PLAID_BASE_URL: 'http://evil.example' })).toMatchObject({ configured: false, reason: 'invalid_base_url' })
   })
+  it('production never falls back to the Plaid sandbox (fictitious banks shown as connected)', () => {
+    expect(readBankingConfig({ ...ENV, APP_ENV: 'production' })).toMatchObject({ configured: false, reason: 'sandbox_in_production' })
+    expect(readBankingConfig({ ...ENV, APP_ENV: 'production', PLAID_ENV: 'prod' })).toMatchObject({ configured: false, reason: 'sandbox_in_production' })
+    expect(readBankingConfig({ ...ENV, APP_ENV: 'production', PLAID_ENV: 'production', PLAID_BASE_URL: 'https://sandbox.plaid.com' })).toMatchObject({ configured: false, reason: 'sandbox_in_production' })
+    expect(readBankingConfig({ ...ENV, APP_ENV: 'production', PLAID_ENV: 'production' })).toMatchObject({ configured: true, environment: 'production' })
+    expect(readBankingConfig({ ...ENV, APP_ENV: 'staging' })).toMatchObject({ configured: true, environment: 'sandbox' })
+  })
   it('the UI learns only whether it works', () => {
     const s = JSON.stringify(bankingStatus(readBankingConfig(ENV)))
     expect(s).not.toContain('sec'); expect(s).not.toContain(K32)

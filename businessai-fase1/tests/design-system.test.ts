@@ -59,7 +59,8 @@ describe('no gold, yellow-gold, cream or warm tones left (Black & Electric Blue)
   })
   it('no light surfaces or dark-on-dark text outside the printable document sheet', () => {
     // The document detail page and the Document Studio preview render a white paper sheet on purpose (print/PDF): excluded.
-    const screens = files.filter((f) => !f.includes('documents/[id]') && !f.endsWith('studio/preview.tsx'))
+    // The two-step verification QR code needs a light quiet zone to be scanned by a phone: excluded too.
+    const screens = files.filter((f) => !f.includes('documents/[id]') && !f.endsWith('studio/preview.tsx') && !f.endsWith('settings/account/mfa.tsx'))
     const light = /(?<![\w-])(?:bg-white(?:\/(?:[2-9]\d|100))?(?![\w/-])|text-slate-(?:600|700|800|900)\b)/
     const hits = screens.flatMap((f) => readFileSync(f, 'utf8').split('\n')
       .map((line, i) => (light.test(line) ? `${f.replace(ROOT, '')}:${i + 1}: ${line.trim().slice(0, 90)}` : null))

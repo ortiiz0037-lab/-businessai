@@ -52,9 +52,13 @@ export function accountTypePlural(t: string, locale: Locale): string {
 
 export function sourceLabel(s: string, locale: Locale): string {
   const es: Record<string, string> = { manual: 'Asiento manual', invoice: 'Factura emitida', invoice_void: 'Factura anulada', payment: 'Pago recibido', reversal: 'Reversión', opening: 'Saldo inicial',
-    bill: 'Gasto aprobado', bill_void: 'Gasto anulado', bill_payment: 'Pago a proveedor', bill_payment_void: 'Pago a proveedor anulado', payment_void: 'Pago de cliente anulado', bank_adjustment: 'Movimiento bancario registrado', bank_reconciliation: 'Ajuste de conciliación' }
+    bill: 'Gasto aprobado', bill_void: 'Gasto anulado', bill_payment: 'Pago a proveedor', bill_payment_void: 'Pago a proveedor anulado', payment_void: 'Pago de cliente anulado', bank_adjustment: 'Movimiento bancario registrado', bank_reconciliation: 'Ajuste de conciliación',
+    inventory: 'Inventario (costo)', inventory_opening: 'Saldo inicial de inventario', pos_sale: 'Venta en punto de venta', pos_sale_void: 'Venta anulada (punto de venta)', pos_refund: 'Devolución (punto de venta)',
+    pos_settlement: 'Liquidación del procesador', pos_cash_difference: 'Diferencia de caja', payroll: 'Nómina', payroll_void: 'Nómina anulada', payroll_payment: 'Pago de nómina', payroll_payment_void: 'Pago de nómina anulado' }
   const en: Record<string, string> = { manual: 'Manual entry', invoice: 'Invoice issued', invoice_void: 'Invoice voided', payment: 'Payment received', reversal: 'Reversal', opening: 'Opening balance',
-    bill: 'Expense approved', bill_void: 'Expense voided', bill_payment: 'Vendor payment', bill_payment_void: 'Vendor payment voided', payment_void: 'Client payment voided', bank_adjustment: 'Bank item posted', bank_reconciliation: 'Reconciliation adjustment' }
+    bill: 'Expense approved', bill_void: 'Expense voided', bill_payment: 'Vendor payment', bill_payment_void: 'Vendor payment voided', payment_void: 'Client payment voided', bank_adjustment: 'Bank item posted', bank_reconciliation: 'Reconciliation adjustment',
+    inventory: 'Inventory (cost)', inventory_opening: 'Inventory opening balance', pos_sale: 'Point-of-sale sale', pos_sale_void: 'Sale voided (point of sale)', pos_refund: 'Refund (point of sale)',
+    pos_settlement: 'Processor settlement', pos_cash_difference: 'Cash difference', payroll: 'Payroll', payroll_void: 'Payroll voided', payroll_payment: 'Payroll payment', payroll_payment_void: 'Payroll payment voided' }
   return (locale === 'en' ? en : es)[s] ?? s
 }
 
@@ -63,7 +67,7 @@ const CODES = [
   'ENTRY_NOT_FOUND', 'ENTRY_ALREADY_REVERSED', 'ENTRY_FROM_DOCUMENT', 'REVERSAL_OF_REVERSAL', 'REVERSAL_REASON_REQUIRED',
   'ACCOUNT_INVALID', 'ACCOUNT_ARCHIVED', 'ACCOUNT_HAS_ENTRIES', 'ACCOUNT_LOCKED', 'ACCOUNT_SYSTEM', 'ACCOUNT_FIELD_LOCKED',
   'PERIOD_CLOSED', 'PERIOD_NOT_ENDED', 'PERIOD_ALREADY_CLOSED', 'PERIOD_NOT_CLOSED', 'REOPEN_REASON_REQUIRED',
-  'LEDGER_NOT_INITIALIZED', 'LEDGER_IMMUTABLE', 'CURRENCY_NOT_SUPPORTED', 'LEDGER_DOCUMENT_INCONSISTENT', 'FORBIDDEN',
+  'LEDGER_NOT_INITIALIZED', 'LEDGER_IMMUTABLE', 'CURRENCY_NOT_SUPPORTED', 'LEDGER_DOCUMENT_INCONSISTENT', 'OPENING_ACCOUNT_REQUIRED', 'OPENING_ACCOUNT_INVALID', 'FORBIDDEN',
 ] as const
 
 export function ledgerErrorCode(error: { message?: string | null; code?: string | null } | null): string {
@@ -110,6 +114,8 @@ const MESSAGES: Record<Locale, Record<string, string>> = {
     invalid: 'Revisa los datos del formulario.',
     retry: 'Otra operación contable terminó al mismo tiempo. Vuelve a intentarlo.',
     unavailable: 'La contabilidad todavía no está activada en esta base de datos.',
+    opening_account_required: 'Hay existencias con valor: elige la cuenta contra la que se registra el saldo inicial del inventario.',
+    opening_account_invalid: 'La cuenta del saldo inicial debe ser una cuenta activa de capital, pasivo o activo de esta empresa (no la de Inventario).',
     save: 'No se pudo guardar. Inténtalo de nuevo.',
   },
   en: {
@@ -144,6 +150,8 @@ const MESSAGES: Record<Locale, Record<string, string>> = {
     invalid: 'Check the form data.',
     retry: 'Another accounting operation finished at the same time. Try again.',
     unavailable: 'Accounting is not enabled in this database yet.',
+    opening_account_required: 'There is stock with value: choose the account the inventory opening balance is recorded against.',
+    opening_account_invalid: 'The opening account must be an active equity, liability or asset account of this company (not Inventory).',
     save: 'Could not save. Try again.',
   },
 }

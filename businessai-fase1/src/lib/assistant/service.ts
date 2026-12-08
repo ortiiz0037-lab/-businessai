@@ -23,7 +23,7 @@ import { FactStore } from '@/lib/intelligence/facts'
 import { formatNanos } from '@/lib/intelligence/cost'
 import type { LlmProvider } from '@/lib/intelligence/types'
 import { loadAccess, toolsFor, TOOLS, ACTIONS, type ToolContext } from '@/lib/assistant/tools'
-import { runAction } from '@/lib/assistant/actions'
+import { runAction, stillAllowed } from '@/lib/assistant/actions'
 import { runTurn, type HistoryItem, type TraceEntry, type TurnResult } from '@/lib/assistant/engine'
 import { PROMPT_MARKERS, screenFromPath, systemPrompt, titleFrom } from '@/lib/assistant/prompt'
 import { randomUUID } from 'node:crypto'
@@ -31,7 +31,9 @@ import { COPY } from '@/lib/assistant/copy'
 
 export type ChatMessage = { id: number; role: 'user' | 'assistant'; content: string; tools: TraceEntry[]; status: string; created_at: string; turn: TurnMeta | null }
 export type TurnMeta = { model: string | null; tier: string | null; verification: string | null; status: string; cost: string | null }
-export type ChatAction = { id: string; kind: string; level: string; summary: string; status: string; result: { link?: string; missing?: string[] } | null; error: string | null; expires_at: string; created_at: string; lease_until: string | null; attempts: number }
+export type ChatAction = { id: string; kind: string; level: string; summary: string; status: string; result: { link?: string; missing?: string[] } | null; error: string | null; expires_at: string; created_at: string; lease_until: string | null; attempts: number
+  /** level 3: what changes (shown as BEFORE / AFTER); level 4: what is sent / issued and the digest the reinforced confirmation returns (draft 0047) */
+  target?: Record<string, unknown> | null; before?: Record<string, unknown> | null; after?: Record<string, unknown> | null; review?: Record<string, unknown> | null; confirm_digest?: string | null }
 export type Conversation = { id: string; title: string; archived_at: string | null; updated_at: string }
 export type AssistantStatus = { configured: boolean; reason: string | null; allowed: boolean; limitReason: string | null; used: number; limit: number; budgetPct: number | null }
 
@@ -81,15 +83,27 @@ export async function loadConversation(id: string, sess?: Session): Promise<{ co
   if (!c) return null
   const [m, a, t] = await Promise.all([
     s.supabase.from('assistant_messages').select('id, role, content, tools, status, created_at, turn_id').eq('conversation_id', id).order('id', { ascending: false }).limit(200),
-    s.supabase.from('assistant_actions').select('id, kind, level, summary, status, result, error, expires_at, created_at, lease_until, attempts').eq('conversation_id', id).order('created_at').limit(100),
+    loadActions(s.supabase, id),
     s.supabase.from('assistant_turns').select('id, model, tier, verification, status, cost_nanos, cost_status').eq('conversation_id', id).eq('user_id', s.user.id).order('started_at', { ascending: false }).limit(200),
   ])
   const turns = new Map(((t.data ?? []) as { id: string; model: string | null; tier: string | null; verification: string | null; status: string; cost_nanos: number | string; cost_status: string }[])
     .map((x) => [x.id, { model: x.model, tier: x.tier, verification: x.verification, status: x.status, cost: x.cost_status === 'estimated' ? formatNanos(BigInt(x.cost_nanos ?? 0)) : null }]))
   const messages = ((m.data ?? []) as (Omit<ChatMessage, 'turn'> & { turn_id: string | null })[]).reverse()
     .map(({ turn_id, ...x }) => ({ ...x, turn: x.role === 'assistant' && turn_id ? turns.get(turn_id) ?? null : null }))
-  return { conversation: c as Conversation, messages, actions: (a.data ?? []) as ChatAction[] }
+  return { conversation: c as Conversation, messages, actions: a }
 }
+
+const ACTION_COLS = 'id, kind, level, summary, status, result, error, expires_at, created_at, lease_until, attempts, target:payload->target, before:payload->before, after:payload->after, review:payload->review'
+/** The actions of a conversation; confirm_digest exists only with draft 0047 (elsewhere the same list without it). */
+async function loadActions(supabase: SupabaseClient, conversationId: string): Promise<ChatAction[]> {
+  const q = (cols: string) => supabase.from('assistant_actions').select(cols).eq('conversation_id', conversationId).order('created_at').limit(100)
+  // without 0047 the column is missing: remember it for a few minutes instead of a failing query on every load
+  const withDigest = Date.now() >= noDigestUntil
+  let r = await q(withDigest ? `${ACTION_COLS}, confirm_digest` : ACTION_COLS)
+  if (withDigest && r.error && /confirm_digest|42703|PGRST204/.test(`${r.error.message} ${r.error.code}`)) { noDigestUntil = Date.now() + 5 * 60_000; r = await q(ACTION_COLS) }
+  return ((r.data ?? []) as unknown as ChatAction[])
+}
+let noDigestUntil = 0
 
 // ------------------------------------------------------------- one streamed turn
 export const SendInput = z.object({ conversationId: z.uuid().nullable(), text: z.string().trim().min(1).max(4000), screen: z.string().max(200).nullable() }).strict()
@@ -223,7 +237,9 @@ async function executeAction(s: Session, signer: ServerSigner, actionId: string)
   const claimed = ((data ?? []) as { id: string; kind: string; payload: unknown; progress: unknown; attempt: number; company_id: string }[])[0]
   if (!claimed) return { ok: false, status: 'failed', error: 'too_many_attempts' }
   // generic executor: the registered action of this kind (src/lib/assistant/actions.ts), on the claimed row
-  const result = await runAction(ACTIONS, {
+  const def = ACTIONS.find((a) => a.kind === claimed.kind)
+  const allowed = !def || await stillAllowed(s.supabase, claimed.company_id, def)   // an unknown kind fails in runAction (unknown_kind)
+  const result = !allowed ? { ok: false as const, error: 'forbidden' } : await runAction(ACTIONS, {
     supabase: s.supabase, companyId: claimed.company_id, actionId, kind: claimed.kind, locale: s.locale, today: today(),
     progress: claimed.progress && typeof claimed.progress === 'object' ? claimed.progress as Record<string, unknown> : null,
     saveProgress: async (obj) => {
@@ -248,21 +264,27 @@ async function actionContext(raw: unknown, schema: z.ZodObject) {
   const cfg = readAssistantConfig()
   const signer = signerFor(cfg, s.user)
   const id = (p.data as { actionId: string }).actionId
-  const { data: own } = await s.supabase.from('assistant_actions').select('company_id, conversation_id').eq('id', id).maybeSingle()
-  const row = own as { company_id: string; conversation_id: string } | null
+  const { data: own } = await s.supabase.from('assistant_actions').select('company_id, conversation_id, level').eq('id', id).maybeSingle()
+  const row = own as { company_id: string; conversation_id: string; level: string } | null
   if (!row || row.company_id !== s.member.companyId) return { s, signer, row: null, data: p.data }
   return { s, signer, row, data: p.data }
 }
 
 export async function decideAction(raw: unknown): Promise<ActionOutcome> {
-  const c = await actionContext(raw, z.object({ actionId: z.uuid(), decision: z.enum(['confirm', 'cancel']), requestKey: z.uuid() }).strict())
+  // digest: level 4 only — the SHA-256 the confirmation card received with the payload it displayed (draft 0047)
+  const c = await actionContext(raw, z.object({ actionId: z.uuid(), decision: z.enum(['confirm', 'cancel']), requestKey: z.uuid(), digest: z.string().regex(/^[0-9a-f]{64}$/).optional() }).strict())
   if (!c) return { ok: false, status: 'invalid' }
   if (!c.row) return { ok: false, status: 'not_found' }
-  const { actionId, decision, requestKey } = c.data as { actionId: string; decision: 'confirm' | 'cancel'; requestKey: string }
+  const { actionId, decision, requestKey, digest } = c.data as { actionId: string; decision: 'confirm' | 'cancel'; requestKey: string; digest?: string }
   const reload = async () => (await loadConversation(c.row!.conversation_id, c.s))?.actions
-  const { data, error } = await c.s.supabase.rpc('assistant_decide', { act: actionId, decision, request_key: requestKey })
+  const strong = decision === 'confirm' && c.row.level === 'important'
+  if (strong && !digest) return { ok: false, status: 'strong_confirmation_required', actions: await reload() }
+  const { data, error } = strong
+    ? await c.s.supabase.rpc('assistant_decide_strong', { act: actionId, request_key: requestKey, digest })
+    : await c.s.supabase.rpc('assistant_decide', { act: actionId, decision, request_key: requestKey })
   const d = ((data ?? []) as { status: string }[])[0]
-  if (error || !d) return { ok: false, status: /ALREADY_DECIDED/.test(error?.message ?? '') ? 'already_decided' : 'error', actions: await reload() }
+  if (strong && !error && !d) return { ok: false, status: 'confirmation_mismatch', actions: await reload() }
+  if (error || !d) return { ok: false, status: /ALREADY_DECIDED/.test(error?.message ?? '') ? 'already_decided' : /strong_confirmation_required/.test(`${error?.message} ${error?.hint}`) ? 'strong_confirmation_required' : 'error', actions: await reload() }
   if (d.status !== 'confirmed') return { ok: true, status: d.status, actions: await reload() }
   if (!c.signer) return { ok: false, status: 'not_configured', actions: await reload() }
   const r = await executeAction(c.s, c.signer, actionId)

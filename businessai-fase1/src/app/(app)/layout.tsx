@@ -7,9 +7,12 @@ import { listMemberships, pickMembership, COMPANY_COOKIE, type MembershipOption 
 import { billingBanner, fetchBillingState } from '@/lib/billing/state'
 import { fetchUsage, strongestNotice, usageNotice } from '@/lib/billing/usage'
 import { getAppEnv } from '@/lib/env'
+import { fetchOperationalNotices } from '@/lib/notifications'
 import { APP, shellLabels, type Locale } from '@/lib/i18n/app'
 import { getLocale } from '@/lib/i18n/server'
 import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
+import { factorPending } from '@/lib/auth/mfa'
 import { AppShell, type NavItem, type ShellNotice } from '@/components/app-nav'
 import { Icon } from '@/components/ui/icon'
 import { AssistantWidget } from '@/components/assistant/widget'
@@ -42,6 +45,9 @@ function navigation(locale: Locale): NavItem[] {
     { href: '/accounting', label: t.accounting, icon: 'chart' },
     { href: '/settings/company', label: t.company, icon: 'building' },
     { href: '/settings/team', label: t.team, icon: 'users' },
+    { href: '/settings/activity', label: t.activity, icon: 'clipboard' },
+    { href: '/settings/automation', label: t.automation, icon: 'clock' },
+    { href: '/settings/integrations', label: t.integrations, icon: 'zap' },
     { href: '/settings/account', label: t.account, icon: 'lock' },
     { href: '/billing', label: t.plan, icon: 'crown' },
   ]
@@ -56,22 +62,30 @@ async function loadChrome(locale: Locale) {
   const empty = {
     env, banner: null as Banner, notices: [] as ShellNotice[],
     companies: [] as MembershipOption[], activeCompanyId: null as string | null, email: null as string | null,
+    needsMfa: false,
   }
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return empty
+    // a session older than the user's second factor (another device): send it to the code step
+    // (currentLevel comes from the session's own token, read locally; user.factors is fresh from getUser())
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+    if (factorPending(user.factors, aal?.currentLevel)) return { ...empty, needsMfa: true }
     const [companies, jar] = await Promise.all([listMemberships(supabase, user.id), cookies()])
     const active = pickMembership(companies, jar.get(COMPANY_COOKIE)?.value)
     const base = { ...empty, email: user.email ?? null, companies, activeCompanyId: active?.companyId ?? null }
     if (!active) return base
-    const [billing, usage] = await Promise.all([fetchBillingState(supabase, active.companyId), fetchUsage(supabase, active.companyId)])
+    const [billing, usage, work] = await Promise.all([fetchBillingState(supabase, active.companyId), fetchUsage(supabase, active.companyId),
+      fetchOperationalNotices(supabase, active.companyId, user.id, locale).catch(() => [])])
     // Notifications: the real subscription state and every plan-usage warning.
     const bill = billingBanner(billing, new Date(), locale)
     const notices: ShellNotice[] = [
       ...(bill ? [{ tone: bill.tone, text: bill.text, href: '/billing' }] : []),
       ...usage.map((row) => usageNotice(row, locale)).filter((n) => n !== null)
         .map((n) => ({ tone: n.level === 'warning' ? 'warning' as const : 'danger' as const, text: n.text, href: '/billing' })),
+      // Work waiting for this user (approvals, overdue invoices, failed reminders, automatic-task errors…).
+      ...work.map((n) => ({ tone: n.tone, text: n.text, href: n.href })),
     ]
     // Banner: the subscription state first, else the most important usage warning.
     const strongest = strongestNotice(usage, locale)
@@ -89,7 +103,8 @@ export default async function AppLayout({
 }>) {
   const locale = await getLocale()
   const copy = APP[locale]
-  const { env, banner, notices, companies, activeCompanyId, email } = await loadChrome(locale)
+  const { env, banner, notices, companies, activeCompanyId, email, needsMfa } = await loadChrome(locale)
+  if (needsMfa) redirect('/login/mfa')
   return (
     <div lang={locale} className="min-h-screen text-fg">
       <HtmlLang locale={locale} />

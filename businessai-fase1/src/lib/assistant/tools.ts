@@ -22,13 +22,13 @@ import { z } from 'zod'
 import type { ToolSpec } from '@/lib/intelligence/types'
 import type { Access, ToolDef } from '@/lib/assistant/kit'
 import { overview, recommendations } from '@/lib/assistant/modules/dashboard'
-import { clients, client } from '@/lib/assistant/modules/clients'
+import { clients, client, proposeClientUpdate, actions as clientActions } from '@/lib/assistant/modules/clients'
 import { invoices, payments, documents, aging } from '@/lib/assistant/modules/sales'
 import { bills, budget } from '@/lib/assistant/modules/payables'
 import { income, bank } from '@/lib/assistant/modules/finance'
 import { employees, attendance, workforceStatus } from '@/lib/assistant/modules/workforce'
-import { pipeline, opportunities, followups, proposeActivity, actions as crmActions } from '@/lib/assistant/modules/crm'
-import { catalogSearch } from '@/lib/assistant/modules/catalog'
+import { pipeline, opportunities, followups, proposeActivity, proposeOpportunityMove, actions as crmActions } from '@/lib/assistant/modules/crm'
+import { catalogSearch, proposeCatalogUpdate, actions as catalogActions } from '@/lib/assistant/modules/catalog'
 import { branchesTool } from '@/lib/assistant/modules/branches'
 import { studioDocs, readStudioDoc, proposeDraft, proposeEdit, proposeLetter, proposeVoucher, actions as studioActions } from '@/lib/assistant/modules/studio'
 import type { ActionDef } from '@/lib/assistant/actions'
@@ -39,6 +39,8 @@ import { balanceSheet, trialBalance } from '@/lib/assistant/modules/accounting'
 import { payrollRuns, payrollRun } from '@/lib/assistant/modules/payroll'
 import { teamMembers } from '@/lib/assistant/modules/team'
 import { subscriptionStatus } from '@/lib/assistant/modules/subscription'
+import { vendorsTool, proposePoDraft, proposeAdjustment, proposeReorder, proposeShift, proposeEmployeeUpdate, proposeBillDraft, proposeVendor, actions as operationActions } from '@/lib/assistant/modules/operations'
+import { issue as proposeDocumentIssue, email as proposeDocumentEmail, actions as documentActions } from '@/lib/assistant/modules/documents'
 
 export { PERMISSION_KEYS, loadAccess, ToolError, type PermissionKey, type Access, type ToolContext, type ToolDef } from '@/lib/assistant/kit'
 export { rankSignals, type Signal } from '@/lib/assistant/modules/dashboard'
@@ -46,12 +48,16 @@ export { rankSignals, type Signal } from '@/lib/assistant/modules/dashboard'
 export const TOOLS: ToolDef[] = [overview, invoices, payments, bills, budget, clients, client, documents, employees, attendance, workforceStatus, income, bank, studioDocs, pipeline, opportunities, followups,
   catalogSearch, branchesTool, aging, recommendations, readStudioDoc, calc, proposeDraft, proposeActivity, proposeLetter, proposeVoucher, proposeEdit, prepare,
   // Phase 2 — read tools of inventory, POS, accounting, payroll, team and subscription (appended: the order above is unchanged)
-  inventoryStatus, stockLevels, posSales, posShifts, balanceSheet, trialBalance, payrollRuns, payrollRun, teamMembers, subscriptionStatus]
+  inventoryStatus, stockLevels, posSales, posShifts, balanceSheet, trialBalance, payrollRuns, payrollRun, teamMembers, subscriptionStatus,
+  // Phases 3 and 4 — level 3 writes (before / after) and level 4 important actions (reinforced confirmation); offered only where draft 0047 exists
+  proposeClientUpdate, proposeCatalogUpdate, proposeOpportunityMove, proposeDocumentIssue, proposeDocumentEmail,
+  // operations (draft 0049): vendors read tool; inventory, workforce and payables proposals — offered only where their kind is registered
+  vendorsTool, proposePoDraft, proposeAdjustment, proposeReorder, proposeShift, proposeEmployeeUpdate, proposeBillDraft, proposeVendor]
 export const TOOL_NAMES = TOOLS.map((t) => t.name)
 export const findTool = (name: string) => TOOLS.find((t) => t.name === name)
 
 /** Every confirmed action of every module (central registry; executed by service.ts after the user's confirmation). */
-export const ACTIONS: readonly ActionDef[] = [...studioActions, ...crmActions]
+export const ACTIONS: readonly ActionDef[] = [...studioActions, ...crmActions, ...clientActions, ...catalogActions, ...documentActions, ...operationActions]
 export const findAction = (kind: string) => ACTIONS.find((a) => a.kind === kind)
 
 /** JSON schema for strict tool use: numeric / length / pattern keywords are validated here with zod instead. */

@@ -21,6 +21,16 @@ export function emailConfigured(source: Source = process.env): boolean {
 
 const EMAIL = /^[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+$/
 
+/**
+ * Where the e-mails go: always https://api.resend.com, except that RESEND_BASE_URL may point the LOCAL test stack at
+ * a test double on this machine. Only a loopback http URL is accepted, so the key can never be sent to another host.
+ */
+export function resendEndpoint(source: Source = process.env): string {
+  const base = source.RESEND_BASE_URL?.trim()
+  if (base && /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?\/?$/.test(base)) return `${base.replace(/\/$/, '')}/emails`
+  return 'https://api.resend.com/emails'
+}
+
 export async function sendEmail(
   msg: { to: string; subject: string; text: string; replyTo?: string | null; fromName?: string | null },
   opts: { source?: Source; fetchImpl?: typeof fetch } = {},
@@ -37,7 +47,7 @@ export async function sendEmail(
     ...(msg.replyTo && EMAIL.test(msg.replyTo) ? { reply_to: msg.replyTo } : {}),
   }
   try {
-    const res = await (opts.fetchImpl ?? fetch)('https://api.resend.com/emails', {
+    const res = await (opts.fetchImpl ?? fetch)(resendEndpoint(opts.source), {
       method: 'POST',
       headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

@@ -20,7 +20,7 @@ describe('names come from the code', () => {
   it('finds exactly the variables the app reads, including the middleware ones', () => {
     const names = scanEnvNames(SRC)
     expect(names).toEqual([
-      'APP_ENV', 'NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'NEXT_PUBLIC_SUPABASE_URL',
+      'APP_ENV', 'CRON_SECRET', 'NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'NEXT_PUBLIC_SUPABASE_URL',
       'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'SUPABASE_SERVICE_ROLE_KEY',
     ])
     expect(MIDDLEWARE_NAMES).toEqual(['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'])
