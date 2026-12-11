@@ -19,17 +19,68 @@ describe('Production procedure (scripts/production)', () => {
     expect(g('postgresql://postgres.wbfpvxptoujgvflljasc:x@aws-0-us-east-1.pooler.supabase.com:5432/postgres')).toBe('refuse')
     expect(g('postgresql://postgres.other:x@host/db?ref=rugqcumiuqrjbfwpuslm')).toBe('refuse')
   })
-  it('the order is the Staging ORDER from 0005: 39 migrations, phase 1 = the first five', () => {
+  it('the order is the Staging ORDER from 0005 (39) then phase 3 (8): phase 1 first, 0053 after 0045, 0052 last', () => {
     const order = bash('prod_order').split('\n')
-    expect(order).toHaveLength(39)
+    expect(order).toHaveLength(47)
+    expect(new Set(order).size).toBe(47)
     expect(order.slice(0, 5).join(' ')).toBe(bash('echo $PHASE1'))
-    expect(order.at(-1)).toBe('0045_platform_stabilization')
+    expect(order[38]).toBe('0045_platform_stabilization')
+    expect(order.slice(39).join(' ')).toBe(bash('echo $PHASE3'))
+    expect(order.slice(39)).toEqual(['0053_definer_helper_scope', '0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler',
+      '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa'])
+    expect(bash('prod_phase 0005_security_baseline; prod_phase 0010_billing; prod_phase 0045_platform_stabilization; prod_phase 0053_definer_helper_scope; prod_phase 0052_mfa').split('\n'))
+      .toEqual(['1', '2', '2', '3', '3'])
+    for (const m of order) expect(() => read(`../supabase/migrations/${m}.sql`)).not.toThrow()
+  })
+  it('membership checks never pipe prod_order into grep -q (SIGPIPE under pipefail would refuse valid migrations)', () => {
+    for (const f of ['../scripts/production/migrate.sh', '../../.github/workflows/production-migrate.yml', '../scripts/production/inspect.sh', '../scripts/production/lib.sh']) {
+      expect(read(f)).not.toMatch(/prod_order\s*\|\s*grep -q/)
+    }
+    expect(bash('MODE=plan TARGET=0010_billing PRODUCTION_DB_URL=postgresql://postgres.rugqcumiuqrjbfwpuslm:x@db.invalid:1/x bash scripts/production/migrate.sh 2>&1 || true'))
+      .toMatch(/is phase 2: it needs the owner's decision/)
+  })
+  it('phase 3 needs its own approval, and 0052 the confirmation that the deployed app asks for the second factor', () => {
+    const run = (env: string) => bash(`${env} MODE=plan PRODUCTION_DB_URL=postgresql://postgres.rugqcumiuqrjbfwpuslm:x@db.invalid:1/x bash scripts/production/migrate.sh 2>&1 || true`)
+    expect(run('TARGET=0053_definer_helper_scope')).toMatch(/is phase 3: it needs the owner's decision/)
+    expect(run('TARGET=0053_definer_helper_scope PHASE2_DECISION=a')).toMatch(/PHASE3_APPROVED/)
+    expect(run('TARGET=0052_mfa PHASE2_DECISION=a PHASE3_APPROVED=yes')).toMatch(/MFA_APP_READY/)
+    expect(run('TARGET=0052_mfa PHASE2_DECISION=a PHASE3_APPROVED=yes MFA_APP_READY=yes')).not.toMatch(/MFA_APP_READY = yes:/)
+    expect(migrateYml).toContain('PHASE3_APPROVED: ${{ vars.PRODUCTION_PHASE3_APPROVED }}')
+    expect(migrateYml).toContain('MFA_APP_READY: ${{ vars.PRODUCTION_MFA_APP_READY }}')
+    expect(bash('for m in $PHASE3; do echo "$m=${KINDS_AFTER[$m]}"; done').split('\n')).toEqual([
+      '0053_definer_helper_scope=', '0046_assistant_action_kinds=6', '0047_assistant_writes=11', '0048_scheduler=11',
+      '0049_assistant_operations=19', '0050_scheduler_controls=19', '0051_inventory_ledger=19', '0052_mfa=19'])
+  })
+  it('the state inspector has one row for every migration of the order; phase-3 queries are read-only and print no counts', () => {
+    const state = read('../supabase/inspect/inspect_migration_state.sql')
+    for (const m of bash('prod_order').split('\n')) expect(state).toContain(`'${m}'`)
+    // 0046 drops assistant_actions_kind_check, 0052 adds ba_mfa_required: the 0040 / 0041 / 0005 rows account for both
+    expect(state).toMatch(/k_assistant_finance or k_action_kinds_fk/)
+    expect(state).toMatch(/policyname <> 'ba_mfa_required'/)
+    for (const f of ['inspect_catalog_snapshot.sql', 'inspect_mfa_factors.sql']) {
+      const sql = read(`../supabase/inspect/${f}`).split('\n').filter((l) => !l.trim().startsWith('--')).join('\n')
+      expect(sql).not.toMatch(/\b(insert|update|delete|alter|create|drop|grant|truncate)\b/i)
+    }
+    const inspect = read('../scripts/production/inspect.sh')
+    expect(inspect).toContain('inspect_mfa_factors.sql')
+    expect(inspect).toContain('inspect_catalog_snapshot.sql')
+  })
+  it('the catalog snapshot knows exactly the public tables the repository migrations create', () => {
+    const files = execFileSync('ls', [new URL('../supabase/migrations', import.meta.url).pathname], { encoding: 'utf8' }).trim().split('\n')
+    const created = new Set<string>()
+    for (const f of files) for (const m of read(`../supabase/migrations/${f}`).matchAll(/create table (?:if not exists )?public\.([a-z_0-9]+)/gi)) created.add(m[1].toLowerCase())
+    const sql = read('../supabase/inspect/inspect_catalog_snapshot.sql')
+    const known = [...sql.slice(sql.indexOf('unnest(array['), sql.indexOf(']::text[]')).matchAll(/'([a-z_0-9]+)'/g)].map((m) => m[1])
+    expect(new Set(known)).toEqual(created)
   })
   it('the next migration is the first not applied; anything else stops', () => {
     const rows = (applied: number, extra = '') => bash(`{ echo '0001–0004 base schema|applied'; i=0; for m in $(prod_order); do i=$((i+1)); [ $i -le ${applied} ] && s=applied || s='not applied'; echo "$m|$s"; done; echo 'staging bookkeeping (ba_meta)|absent'; ${extra} } | next_migration || true`)
     expect(rows(0)).toBe('0005_security_baseline')
     expect(rows(5)).toBe('0010_billing')
-    expect(rows(39)).toBe('none')
+    expect(rows(39)).toBe('0053_definer_helper_scope')
+    expect(rows(40)).toBe('0046_assistant_action_kinds')
+    expect(rows(46)).toBe('0052_mfa')
+    expect(rows(47)).toBe('none')
     expect(rows(3, "echo '0011_usage_limits|applied';")).toMatch(/^STOP/)
     expect(rows(3, "echo '0010_billing|PARTIAL — review';")).toMatch(/^STOP/)
     expect(bash(`{ echo '0001–0004 base schema|applied'; echo 'staging bookkeeping (ba_meta)|present (staging?)'; } | next_migration || true`)).toMatch(/^STOP/)

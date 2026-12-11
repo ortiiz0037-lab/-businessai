@@ -5,7 +5,7 @@ propietario, uno por uno. Production (`rugqcumiuqrjbfwpuslm`) y BusinessAI Creat
 **BusinessAI no está listo para producción.**
 
 Documentos que este plan ordena (no los sustituye):
-- Migraciones 0046 → 0053, orden, verificaciones, recuperación y lista de pasos externos E0…E15:
+- Migraciones 0046–0053 (orden `0053 → 0046 … 0051 → 0052`, igual que la fase 3 de Production), verificaciones, recuperación y lista de pasos externos E0…E15:
   `docs/STAGING_PLAN_0046_0053.md` (§1, §4, §6, §8).
 - Detalle de cada prueba de aceptación (pasos → resultado esperado) y protocolo de evidencia:
   `docs/LAUNCH_VALIDATION.md` §3.

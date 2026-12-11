@@ -106,9 +106,15 @@ ORDER=(
   0045_platform_stabilization
 )
 # Staging-only migrations (each gated by STAGING-GATE: applied only with its own staging:migrate-00NN label).
-# They are NOT part of the Production plan: scripts/production/lib.sh (prod_order) reads only the ORDER=( … )
-# block above, which ends at 0045. Staging tooling reads both blocks (ORDER, then STAGING_ONLY).
+# Order = Production's phase 3 exactly (scripts/production/lib.sh PHASE3; a test keeps them equal), so Staging
+# rehearses the same sequence: 0053 first (depends only on 0001–0045, touches nothing of 0046–0052), then
+# 0046 → 0047 (0047 redefines 0046's assistant_propose) → 0048 → 0049 (needs 0046+0047) → 0050 (redefines
+# 0048's scheduler_run) → 0051 → 0052 LAST (its RESTRICTIVE ba_mfa_required policy covers only the tables that
+# exist when it runs, so every table-creating migration goes before it). Rollback: the exact reverse.
+# Production reads only the ORDER=( … ) block above (ending at 0045) and adds these as its own phase 3,
+# gated by PHASE3_APPROVED. Staging tooling reads both blocks (ORDER, then STAGING_ONLY).
 STAGING_ONLY=(
+  0053_definer_helper_scope
   0046_assistant_action_kinds
   0047_assistant_writes
   0048_scheduler
@@ -116,7 +122,6 @@ STAGING_ONLY=(
   0050_scheduler_controls
   0051_inventory_ledger
   0052_mfa
-  0053_definer_helper_scope
 )
 ORDER+=("${STAGING_ONLY[@]}")
 EXPECTED_VERIFY="10,0,2,0,f,0,2,3,t,t,t,"

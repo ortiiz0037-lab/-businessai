@@ -8,7 +8,9 @@ name: Production migration (one per run, owner approval)
 # (required reviewers). The "protection" job refuses to start anything if that Environment does not exist or
 # has no required reviewer, so an unprotected Environment can never be created by a run.
 # Phase 2 (0010 onwards) also needs the Environment variable PRODUCTION_PHASE2_DECISION (a or b,
-# docs/PRODUCTION_GRACE_OPTIONS.md). Migrations run in the order of scripts/staging/apply-migrations.sh.
+# docs/PRODUCTION_GRACE_OPTIONS.md). Phase 3 (0053, 0046 … 0052) also needs PRODUCTION_PHASE3_APPROVED = yes and,
+# for 0052_mfa, PRODUCTION_MFA_APP_READY = yes (docs/PRODUCTION_MIGRATION_PLAN.md §13). Migrations run in the order
+# of scripts/production/lib.sh prod_order (ORDER of scripts/staging/apply-migrations.sh up to 0045, then phase 3).
 # This repository is PUBLIC: logs show PASS/FAIL and checksums of files only; backups are kept ENCRYPTED only.
 # Never deploys, never touches Stripe, Vercel or Auth settings.
 
@@ -40,9 +42,9 @@ jobs:
           [ "$BRANCH" = "claude/businessai-platform-audit-vjjcoc" ] || { echo "ERROR: not the authorised branch"; exit 1; }
           case "$LABEL" in production:plan:*) mode=plan; target=${LABEL#production:plan:} ;; production:migrate:*) mode=apply; target=${LABEL#production:migrate:} ;; esac
           source businessai-fase1/scripts/production/lib.sh
-          prod_order | grep -qx -- "$target" || { echo "ERROR: '$target' is not a Production migration"; exit 1; }
+          grep -qx -- "$target" <<<"$(prod_order)" || { echo "ERROR: '$target' is not a Production migration"; exit 1; }
           echo "target=$target" >> "$GITHUB_OUTPUT"; echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "Requested: $mode $target · phase $(is_phase1 "$target" && echo 1 || echo 2) · project $PRODUCTION_REF"
+          echo "Requested: $mode $target · phase $(prod_phase "$target") · project $PRODUCTION_REF"
       - name: "Environment 'production' exists and requires a reviewer"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,6 +69,8 @@ jobs:
       TARGET: ${{ needs.protection.outputs.target }}
       MODE: ${{ needs.protection.outputs.mode }}
       PHASE2_DECISION: ${{ vars.PRODUCTION_PHASE2_DECISION }}
+      PHASE3_APPROVED: ${{ vars.PRODUCTION_PHASE3_APPROVED }}
+      MFA_APP_READY: ${{ vars.PRODUCTION_MFA_APP_READY }}
       HAS_URL: ${{ secrets.PRODUCTION_DB_URL != '' }}
       HAS_KEY: ${{ secrets.PRODUCTION_BACKUP_PASSPHRASE != '' }}
     steps:

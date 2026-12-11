@@ -228,7 +228,7 @@ describe('staging.yml: what each label runs', () => {
     const order = [/\nORDER=\(([\s\S]*?)\n\)/, /\nSTAGING_ONLY=\(([\s\S]*?)\n\)/].flatMap((re) => re.exec(src)![1].match(/\d{4}[a-z]?_[a-z0-9_]+/g)!)
     expect(yml).toContain(`order=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' scripts/staging/apply-migrations.sh | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')`)
     const drafts = order.slice(order.indexOf('0037_studio_branches'))
-    expect(drafts.at(-1)).toBe('0053_definer_helper_scope')
+    expect(drafts.at(-1)).toBe('0052_mfa')   // 0046–0053 in Production's phase-3 order: 0053 first, 0052 last
     expect(drafts).toHaveLength(17)
     for (const d of drafts) {
       const label = `staging:migrate-${d.slice(0, 4)}`
@@ -250,9 +250,10 @@ describe('staging.yml: what each label runs', () => {
     const later = (d: string) => execFileSync('bash', ['-c', `order="$(printf '%s\\n' ${order.join(' ')})"; SINGLE_DRAFT=${d}; ${laterLine}; printf '%s' "$later"`]).toString()
     expect(later('0037_studio_branches')).toBe(drafts.slice(1).join(' '))
     expect(later('0044_pos')).toBe(drafts.slice(drafts.indexOf('0045_platform_stabilization')).join(' '))
-    expect(later('0046_assistant_action_kinds')).toBe('0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope')
-    expect(later('0052_mfa')).toBe('0053_definer_helper_scope')
-    expect(later('0053_definer_helper_scope')).toBe('')
+    expect(later('0045_platform_stabilization')).toBe('0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
+    expect(later('0053_definer_helper_scope')).toBe('0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
+    expect(later('0046_assistant_action_kinds')).toBe('0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
+    expect(later('0052_mfa')).toBe('')
     // the apply stops unless the dry run holds exactly those later drafts
     const heldLine = /\n\s+(held="\$\(grep '\^Held'[^\n]+)\n/.exec(yml)![1]
     const held = (plan: string) => execFileSync('bash', ['-c', `${heldLine}; printf '%s' "$held"`], { env: { ...process.env, plan } }).toString()
@@ -369,7 +370,14 @@ describe('migrations: order, identifiers and transactions (apply-migrations.sh)'
     expect(prodBlock.at(-1)).toBe('0045_platform_stabilization')
     expect(prodBlock.some((n) => n >= '0046')).toBe(false)
     const only = /\nSTAGING_ONLY=\(\n([\s\S]*?)\n\)/.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean)
-    expect(only).toEqual(['0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler', '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa', '0053_definer_helper_scope'])
+    expect(only).toEqual(['0053_definer_helper_scope', '0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler', '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa'])
+    // Staging rehearses exactly Production's phase 3 (scripts/production/lib.sh PHASE3, read by bash, not copied)
+    const phase3 = execFileSync('bash', ['-c', 'source scripts/production/lib.sh; printf "%s\\n" $PHASE3']).toString().trim().split('\n')
+    expect(only).toEqual(phase3)
+    // "later" is the Staging order, never the name: verify-step.sh must not compare names (0053 runs first)
+    const vs = readFileSync(new URL('../scripts/staging/verify-step.sh', import.meta.url), 'utf8')
+    expect(vs).not.toContain("name > '$step'")
+    expect(vs).toContain(`sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$here/apply-migrations.sh"`)
     for (const n of only) expect(sql(n), n).toMatch(/^-- STAGING-GATE: approval required/m)
     expect(script).toMatch(/\n\)\nORDER\+=\("\$\{STAGING_ONLY\[@\]\}"\)\n/)
     expect(script.indexOf('ORDER+=("${STAGING_ONLY[@]}")')).toBeLessThan(script.indexOf('for name in "${ORDER[@]}"'))
@@ -378,8 +386,8 @@ describe('migrations: order, identifiers and transactions (apply-migrations.sh)'
     expect(order).toContain('0014a_permissions')
     expect(order.indexOf('0014a_permissions')).toBe(order.indexOf('0011_usage_limits') + 1)
   })
-  it('numbering (docs/MIGRATIONS.md): from 0010 on, ORDER is the file-name order, strictly increasing, appended at the end', () => {
-    const recent = order.slice(order.indexOf('0010_billing'))
+  it('numbering (docs/MIGRATIONS.md): from 0010 to 0045, ORDER is the file-name order, strictly increasing; 0046 … in STAGING_ONLY (phase-3 order)', () => {
+    const recent = order.slice(order.indexOf('0010_billing'), order.indexOf('0045_platform_stabilization') + 1)
     expect(recent).toEqual([...recent].sort())
     const nums = recent.map((n) => n.slice(0, 5))
     expect(new Set(nums).size).toBe(nums.length)
@@ -555,21 +563,20 @@ describe('R3: storage.objects policies that could reach the company buckets', ()
 
 describe('read-only Production inspections (0007 preview, migration state, 0010 impact)', () => {
   const files = ['inspect_0007_preview.sql', 'inspect_migration_state.sql', 'inspect_migration_state_staging.sql', 'inspect_0010_impact.sql', 'inspect_storage_policies.sql']
-  it('the Staging copy of the migration-state inspection is EXACTLY the Production file plus three detections (0005, 0040, 0041)', () => {
+  it('the Staging copy of the migration-state inspection is EXACTLY the Production file without its phase-3 blocks', () => {
     const prod = readFileSync(new URL('../supabase/inspect/inspect_migration_state.sql', import.meta.url), 'utf8')
     const stg = readFileSync(new URL('../supabase/inspect/inspect_migration_state_staging.sql', import.meta.url), 'utf8')
     const header = stg.slice(0, stg.indexOf('-- =====')); expect(header).toMatch(/^-- STAGING copy of inspect_migration_state\.sql/)
-    const edits: [string, string][] = [
-      ["policyname like 'ba\\_%') as ba_table,", "policyname like 'ba\\_%'\n       and policyname <> 'ba_mfa_required') as ba_table,  -- 0052's RESTRICTIVE MFA policy is not a 0005 policy"],
-      ["    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_payment_voucher%') as k_assistant_finance,\n",
-       "    -- (0046 replaces that check with a foreign key to assistant_action_kinds; its self-check requires the\n    --  0040 kinds there, so the 0046 foreign key also means 0040 is applied)\n    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_payment_voucher%') as k_assistant_finance,\n    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions')) as k_action_kinds_fk,\n"],
-      ["    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%') as k_studio_edit,",
-       "    (exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%')\n     or exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions'))) as k_studio_edit,  -- or 0046's kinds table (see 0040)"],
-      ["    case when k_assistant_finance then 'applied' else 'not applied' end,\n    format('assistant_actions_kind_check includes studio_payment_voucher=%s', k_assistant_finance)\n",
-       "    case when k_assistant_finance or k_action_kinds_fk then 'applied' else 'not applied' end,\n    format('assistant_actions_kind_check includes studio_payment_voucher=%s', k_assistant_finance)\n      || case when k_action_kinds_fk then ' (kinds table of 0046 in place)' else '' end\n"],
-    ]
-    let expected = prod
-    for (const [a, b] of edits) { expect(expected.split(a), a).toHaveLength(2); expected = expected.replace(a, b) }
+    // both carry the three detections that read correctly after 0046 / 0052
+    for (const f of [prod, stg]) {
+      expect(f).toContain("and policyname <> 'ba_mfa_required') as ba_table,")
+      expect(f).toContain("case when k_assistant_finance or k_action_kinds_fk then 'applied' else 'not applied' end,")
+      expect(f).toContain("or exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey'")
+    }
+    // the Production file only adds the phase-3 detections (0046 … 0053), between markers: exactly two blocks
+    const blocks = /^ *-- \[phase 3 detections \(0046 … 0053\), Production only: begin\]\n[\s\S]*?^ *-- \[phase 3 detections: end\]\n/gm
+    expect(prod.match(blocks)).toHaveLength(2)
+    const expected = prod.replace(blocks, '')
     expect(stg.slice(header.length)).toBe(expected)
     // Production tooling keeps the Production file; only the Staging workflow uses the copy
     expect(readFileSync(new URL('../../.github/workflows/staging.yml', import.meta.url), 'utf8')).toContain('-f supabase/inspect/inspect_migration_state_staging.sql')

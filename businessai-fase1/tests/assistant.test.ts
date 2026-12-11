@@ -56,6 +56,19 @@ describe('configuration (server only, closed by default)', () => {
     expect(baseUrlAllowed('https://user:pass@api.example.test', 'development')).toBe(false)
     expect(readAssistantConfig(env({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', APP_ENV: 'production' }))).toEqual({ configured: false, reason: 'invalid_base_url' })
     expect(readAssistantConfig(env({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }))).toMatchObject({ testDouble: true })
+    // the spend guard of the real tests forwards to the real API: its costs are real, not 'test'
+    expect(readAssistantConfig(env({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ASSISTANT_METERED_PROXY: '1' }))).toMatchObject({ testDouble: false })
+    // ... and never in production: there the loopback URL is refused and the metered flag means nothing
+    expect(readAssistantConfig(env({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ASSISTANT_METERED_PROXY: '1', APP_ENV: 'production' }))).toEqual({ configured: false, reason: 'invalid_base_url' })
+  })
+  it('production always routes with the benchmark policy (only human-approved models); elsewhere provisional by default', () => {
+    expect(readAssistantConfig(env({ APP_ENV: 'production' }))).toMatchObject({ routerPolicy: 'benchmark' })
+    expect(readAssistantConfig(env({ APP_ENV: 'production', ASSISTANT_ROUTER_POLICY: 'provisional' }))).toMatchObject({ routerPolicy: 'benchmark' })
+    expect(readAssistantConfig(env({ APP_ENV: 'staging' }))).toMatchObject({ routerPolicy: 'provisional' })
+    expect(readAssistantConfig(env({ APP_ENV: 'staging', ASSISTANT_ROUTER_POLICY: 'benchmark' }))).toMatchObject({ routerPolicy: 'benchmark' })
+    // with no approval committed, the benchmark policy routes nothing: the request is refused, never served silently
+    expect(route('P0', { pinnedModel: null, enabled: true, policy: 'benchmark', approvals: [] }, 't')).toBeNull()
+    expect(route('P2', { pinnedModel: 'claude-opus-5-5', enabled: true, policy: 'benchmark', approvals: [] }, 't')).toBeNull()
   })
   it('the public state never contains a key or the URL', () => {
     const s = publicAssistantState(readAssistantConfig(env({ ANTHROPIC_API_KEY: 'sk-secret-value', ANTHROPIC_BASE_URL: 'https://x.test' })))
@@ -392,7 +405,7 @@ describe('Anthropic adapter mapping', () => {
 })
 
 // ------------------------------------------------------------- the turn engine
-type Step = { stop?: StopReason; parts: Part[]; usage?: Usage } | ProviderError | 'hang'
+type Step = { stop?: StopReason; parts: Part[]; usage?: Usage; served?: string } | ProviderError | 'hang'
 function scripted(steps: Step[]) {
   const calls: ModelRequest[] = []
   const provider: LlmProvider = {
@@ -405,7 +418,7 @@ function scripted(steps: Step[]) {
       if (s === 'hang') return new Promise<ModelResponse>((_r, rej) => opts.signal.addEventListener('abort', () => rej(new ProviderError(opts.signal.reason === 'timeout' ? 'timeout' : 'cancelled', null))))
       const txt = s.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('')
       if (txt) opts.onText?.(txt)
-      return { parts: s.parts, stop: s.stop ?? 'end', usage: s.usage ?? { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, model: req.model }
+      return { parts: s.parts, stop: s.stop ?? 'end', usage: s.usage ?? { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, model: s.served ?? req.model }
     },
   }
   return { provider, calls }
@@ -448,6 +461,12 @@ describe('turn engine', () => {
     expect(r.text).toMatch(/^UNVERIFIED/)
     expect(r.text).not.toMatch(/999/)
     expect(r.text).toMatch(/1,500\.05/)
+  })
+  it('an answer served by a model other than the routed one is never shown (model_mismatch); its usage is still recorded', async () => {
+    const s = scripted([{ parts: [text('Hola')], served: 'claude-haiku-5-5' }])
+    const r = await run(s.provider, [])
+    expect(r).toMatchObject({ status: 'error', errorCode: 'model_mismatch', text: 'ERROR', calls: 1 })
+    expect(r.costNanos).toBeGreaterThan(0n)
   })
   it('a local test double records no cost (cost status test, nothing charged to the budget)', async () => {
     const s = scripted([{ parts: [text('Hola')] }])

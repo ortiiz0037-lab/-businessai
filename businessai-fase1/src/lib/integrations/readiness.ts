@@ -38,7 +38,7 @@ export function integrationReadiness(env: Env = process.env): Integration[] {
     without: ['Los webhooks y el programador responden «no configurado»; la app con sesión funciona igual', 'Webhooks and the scheduler answer “not configured”; the signed-in app works the same'] })
 
   const stripeOk = isStripeConfigured(env)
-  out.push({ id: 'stripe', area: 'billing', docs: 'docs/STRIPE.md',
+  out.push({ id: 'stripe', area: 'billing', docs: 'docs/BILLING.md',
     state: stripeOk ? (set(env, 'STRIPE_WEBHOOK_SECRET') ? 'configured' : 'invalid') : set(env, 'STRIPE_SECRET_KEY') ? 'invalid' : 'missing',
     needs: stripeOk ? missing(env, ['STRIPE_WEBHOOK_SECRET']) : set(env, 'STRIPE_SECRET_KEY') ? ['STRIPE_SECRET_KEY', 'NEXT_PUBLIC_APP_URL'] : missing(env, ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'NEXT_PUBLIC_APP_URL']),
     unlocks: ['Suscripciones, cambio de plan y portal de facturación', 'Subscriptions, plan changes and the billing portal'],

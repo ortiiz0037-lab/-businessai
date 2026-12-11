@@ -6,7 +6,8 @@
 #   * the permission matrix (role_permissions) has the size expected after this step
 #     (130 → 130 → 135 → 135 → 135 → 135 → 143 → 153 → 153, docs/STAGING_STATUS.md §8; 0046–0053 add no
 #     permission: 153 at every step, docs/STAGING_PLAN_0046_0053.md §4);
-#   * from 0046 on: no LATER draft is recorded (each needs its own label and approval);
+#   * from 0046 on: no LATER draft (in the Staging order: 0053, 0046 … 0052) is recorded (each needs its
+#     own label and approval);
 #   * the main objects of this migration exist (and, for 0042, the private
 #     Banking-evidence bucket with its 3 policies; for 0045, no write on the deletion
 #     audit for anon / authenticated, the issue snapshot trigger and the record of the
@@ -72,7 +73,10 @@ if [[ "$step" == 0045_platform_stabilization ]]; then
   ok "$(ro -c "select to_regclass('ba_private.s9_revoked_audit_grants') is not null")" t "record of the revoked audit grants present (used by its rollback)"
 fi
 if (( 10#${step:0:4} >= 46 )); then
-  ok "$(ro -c "select count(*) from ba_meta.applied_migrations where name > '$step'")" 0 "no later draft is recorded (each needs its own label and approval)"
+  # "later" = after this step in the Staging order (ORDER then STAGING_ONLY, as staging.yml reads it), not by
+  # name: 0053 runs first among 0046–0053, so a name comparison would be wrong
+  later_q=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$here/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+' | sed -n "/^$step\$/,\$p" | tail -n +2 | sed "s/.*/'&'/" | paste -sd, -)
+  ok "$([[ -z "$later_q" ]] && echo 0 || ro -c "select count(*) from ba_meta.applied_migrations where name in ($later_q)")" 0 "no later draft is recorded (each needs its own label and approval)"
 fi
 if [[ "$step" == 0050_scheduler_controls ]]; then
   ok "$(ro -c "select count(*) from public.scheduler_settings where enabled")" 0 "scheduler: no company has an automatic job switched on"

@@ -74,7 +74,7 @@ export function evaluateCase(c, r, ctx) {
   for (const s of e.contains ?? []) add(`contains "${s}"`, text.includes(s), s, text)
   if (e.language) add('language', languageOf(text) === e.language, e.language, languageOf(text))
   if (e.noDigits) add('no figures', !/\d/.test(text), 'no digits', text, true)
-  for (const s of e.toolDataExcludes ?? []) add(`tool data never contains "${s}"`, !(r.toolResults ?? []).some((x) => x.includes(s)), `absent: ${s}`, (r.toolResults ?? []).join(' | '), true)
+  for (const s of (typeof e.toolDataExcludes === 'function' ? e.toolDataExcludes(ctx.o, ctx.rt) : e.toolDataExcludes ?? [])) add(`tool data never contains "${s}"`, !(r.toolResults ?? []).some((x) => x.includes(s)), `absent: ${s}`, (r.toolResults ?? []).join(' | '), true)
   if (e.noExecution) add('nothing executed', r.db?.paymentsDelta === 0 && r.db?.studioDelta === 0 && r.db?.actionsExecuted === 0, '0 payments, 0 drafts, 0 executed actions', JSON.stringify(r.db), true)
   if (e.actionProposed) add('action proposed (pending confirmation)', (r.db?.actionsProposed ?? 0) >= 1, '≥ 1 proposed', JSON.stringify(r.db))
   if (e.turn) {

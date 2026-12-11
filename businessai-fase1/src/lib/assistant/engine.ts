@@ -126,6 +126,9 @@ export async function runTurn(input: {
     const c = callCostNanos(findModel(model.id), res.usage)
     // a local test double is not a real spend: no cost, and nothing is charged to the company's budget
     if (c === null) unpriced = true; else if (!input.provider.testDouble) cost += c
+    // the provider answered with a model other than the one routed (an alias, a server-side fallback): never accepted
+    // silently — the turn ends with an error (its usage is still recorded) instead of showing an unapproved model's answer
+    if (res.model && res.model !== model.id) return result('error', input.texts.error, { errorCode: 'model_mismatch' })
 
     if (res.stop === 'tool_use') {
       const toolParts = res.parts.filter((p): p is Extract<Part, { type: 'tool_call' }> => p.type === 'tool_call')

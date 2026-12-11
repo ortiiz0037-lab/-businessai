@@ -11,6 +11,12 @@ function files(dir: string): string[] {
 }
 
 describe('integration readiness (presence only, no provider call)', () => {
+  it('every integration links to a documentation file that exists in the repository', () => {
+    for (const x of integrationReadiness({ APP_ENV: 'development' })) {
+      expect(x.docs, x.id).toMatch(/^docs\/[A-Z_]+\.md$/)
+      expect(statSync(join(process.cwd(), x.docs)).isFile(), `${x.id} → ${x.docs}`).toBe(true)
+    }
+  })
   it('nothing configured: every integration is missing (or not used), with the variable names it needs', () => {
     const r = byId({})
     expect(Object.keys(r).sort()).toEqual(Object.keys(INTEGRATION_NAMES).sort())

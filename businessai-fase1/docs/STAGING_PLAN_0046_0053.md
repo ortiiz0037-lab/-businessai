@@ -1,7 +1,8 @@
-# Plan de aplicación en Staging · borradores 0046 → 0053
+# Plan de aplicación en Staging · borradores 0046–0053 (orden 0053 → 0046 … 0051 → 0052)
 
 Estado: **plan preparado y ensayado solo en local** (revisado 2026-12-08: dependencias reales comprobadas en el
-código de cada borrador; E2E 30/30 con 0053). Nada de esto se ha ejecutado en Staging ni en Production.
+código de cada borrador; E2E 30/30 con 0053; **2026-12-11: orden de Staging alineado con la fase 3 de Production,
+`0053 → 0046 → 0047 → 0048 → 0049 → 0050 → 0051 → 0052`**, ver §1). Nada de esto se ha ejecutado en Staging ni en Production.
 Cada paso necesita la autorización escrita del propietario. Production (`rugqcumiuqrjbfwpuslm`) queda fuera de este plan.
 
 ## 0. Punto de partida
@@ -10,23 +11,26 @@ Cada paso necesita la autorización escrita del propietario. Production (`rugqcu
 |---|---|
 | Staging | 0001–0045 aplicadas (0045: Staging #48, run 44214925217). `ba_meta.applied_migrations` = **43** filas. Matriz `role_permissions` = **153**. |
 | Migraciones | `supabase/migrations/0046…0053` + `supabase/rollback/0046…0053_rollback.sql` (promovidas en E3, ver §2). Todas llevan `STAGING-GATE`: Staging no aplica ninguna sin su etiqueta; el plan de Production termina en 0045 (`PROD_LAST`). |
-| Ensayo local | `scripts/staging/rehearse-0046-0053.sh` (`npm run staging:rehearse:0046`) → **131 aprobadas, 0 fallidas** con la promoción de E3 (ver §6). |
+| Ensayo local | `scripts/staging/rehearse-0046-0053.sh` (`npm run staging:rehearse:0046`) → **134 aprobadas, 0 fallidas** en el orden de §1 (2026-12-11, ver §6). |
 | Arnés SQL | `npm run test:db`: escenarios 62 (cadena 0046–0051 + rollbacks), 63 (0052) y 64 (0053). |
 
 ## 1. Orden exacto y dependencias
 
-Una migración por ejecución, en este orden. Ningún borrador añade permisos: la matriz sigue en 153 en todos los pasos.
+Una migración por ejecución, en este orden — **el mismo que la fase 3 de Production** (`scripts/production/lib.sh`
+`PHASE3`; el bloque `STAGING_ONLY` de `scripts/staging/apply-migrations.sh` lo sigue y una prueba exige que sean
+iguales), de modo que Staging ensaya exactamente la secuencia que se usará en Production. Ningún borrador añade
+permisos: la matriz sigue en 153 en todos los pasos.
 
 | # | Borrador | Necesita | Qué añade | Rollback (se niega si…) |
 |---|---|---|---|---|
-| 1 | `0046_assistant_action_kinds` | 0029/0030/0041, 0014a | Tabla `assistant_action_kinds`: el asistente propone acciones según una tabla, no una lista fija | …0047 o 0049 siguen aplicadas, o existen acciones de tipos posteriores |
-| 2 | `0047_assistant_writes` | 0046, 0015 | Niveles «escritura» e «importante», confirmación reforzada (`assistant_decide_strong`), registro `document_emails` | …0049 sigue aplicada, existen acciones de esos niveles o hay correos registrados |
-| 3 | `0048_scheduler` | 0024, 0025, 0014a | `scheduler_run`, `scheduler_runs`, gastos recurrentes, seguimiento de cobros, recordatorios (todo apagado por defecto) | …0050 sigue aplicada, o el envío automático está encendido o hay una pasada enviando |
-| 4 | `0049_assistant_operations` | 0046 + 0047 | Acciones del asistente para inventario (borrador de OC), personal y cuentas por pagar | …existen acciones de esos tipos |
-| 5 | `0050_scheduler_controls` | 0048 | `scheduler_settings` por empresa (tareas apagadas por defecto), «Ejecutar ahora», facturas vencidas | — |
-| 6 | `0051_inventory_ledger` | 0023, 0043, 0044 | Contabilidad del inventario (asientos de costo de ventas), apagada por empresa hasta activarla | …hay asientos de inventario en el libro (en ese caso se apaga la función en vez de revertir) |
-| 7 | `0052_mfa` | 0014a, 0045, `auth.mfa_factors`; **después de 0046–0051** (ver abajo) | La base de datos exige el segundo factor a quien lo activó (helpers, funciones de cuenta y una política RESTRICTIVA `ba_mfa_required` por tabla) | — (los factores quedan en Supabase Auth) |
-| 8 | `0053_definer_helper_scope` | 0001–0045 (lo comprueba al empezar); independiente de 0046–0052 | **Corrección de seguridad:** 12 funciones auxiliares (`invoice_paid`, `bill_status`, `inventory_on_hand`, `ledger_base_currency`, `payroll_run_published` y 7 más) responden solo dentro de los permisos de quien llama; a otra empresa, lo mismo que para un id inexistente | — (sin datos; restaura los cuerpos anteriores) |
+| 1 | `0053_definer_helper_scope` | 0001–0045 (lo comprueba al empezar); independiente de 0046–0052 → **primero** | **Corrección de seguridad:** 12 funciones auxiliares (`invoice_paid`, `bill_status`, `inventory_on_hand`, `ledger_base_currency`, `payroll_run_published` y 7 más) responden solo dentro de los permisos de quien llama; a otra empresa, lo mismo que para un id inexistente | — (sin datos; restaura los cuerpos anteriores) |
+| 2 | `0046_assistant_action_kinds` | 0029/0030/0041, 0014a | Tabla `assistant_action_kinds`: el asistente propone acciones según una tabla, no una lista fija | …0047 o 0049 siguen aplicadas, o existen acciones de tipos posteriores |
+| 3 | `0047_assistant_writes` | 0046, 0015 | Niveles «escritura» e «importante», confirmación reforzada (`assistant_decide_strong`), registro `document_emails` | …0049 sigue aplicada, existen acciones de esos niveles o hay correos registrados |
+| 4 | `0048_scheduler` | 0024, 0025, 0014a | `scheduler_run`, `scheduler_runs`, gastos recurrentes, seguimiento de cobros, recordatorios (todo apagado por defecto) | …0050 sigue aplicada, o el envío automático está encendido o hay una pasada enviando |
+| 5 | `0049_assistant_operations` | 0046 + 0047 | Acciones del asistente para inventario (borrador de OC), personal y cuentas por pagar | …existen acciones de esos tipos |
+| 6 | `0050_scheduler_controls` | 0048 | `scheduler_settings` por empresa (tareas apagadas por defecto), «Ejecutar ahora», facturas vencidas | — |
+| 7 | `0051_inventory_ledger` | 0023, 0043, 0044 | Contabilidad del inventario (asientos de costo de ventas), apagada por empresa hasta activarla | …hay asientos de inventario en el libro (en ese caso se apaga la función en vez de revertir) |
+| 8 | `0052_mfa` | 0014a, 0045, `auth.mfa_factors`; **después de 0046–0051** (ver abajo) | La base de datos exige el segundo factor a quien lo activó (helpers, funciones de cuenta y una política RESTRICTIVA `ba_mfa_required` por tabla) | — (los factores quedan en Supabase Auth) |
 
 **Dependencias comprobadas en el código (2026-12-08):**
 - Cadenas: 0046 → 0047 → 0049 y 0048 → 0050. Cada borrador lo comprueba al empezar (`raise exception 'BA00NN: requires …'`)
@@ -40,22 +44,33 @@ Una migración por ejecución, en este orden. Ningún borrador añade permisos: 
   resultado y ningún rollback de otro borrador deshace su corrección.
 - La app (Preview) funciona **con y sin** cada borrador: las suites E2E sin borradores pasan contra 0001–0045.
 
-0048 → 0050 y 0046 → 0047 → 0049 son cadenas. 0051, 0052 y 0053 son independientes, pero se aplican al final para
-mantener un único orden. 0053 corrige un defecto de seguridad: si el propietario lo prefiere puede aplicarse
-**antes** que el resto (solo cambia su posición en `ORDER`; el ensayo y el arnés lo prueban también solo sobre 0045). Aplicar una etiqueta posterior antes de tiempo no aplica nada: el ensayo lo comprueba.
+**Por qué este orden (análisis de dependencias, 2026-12-11):**
+- **0053 primero:** solo depende de 0001–0045 (su precondición comprueba `account_deletion_requests` de 0045) y no
+  comparte ninguna función redefinida con 0046–0052, así que conmuta con todas (ensayo C1 de
+  `scripts/production/rehearse-0005-0053.sh`: estado final idéntico al del orden numérico). Al ir primero, la
+  corrección de seguridad llega antes y no depende de que se apliquen las demás.
+- **0046 → 0047:** las dos redefinen `assistant_propose`; 0047 exige 0046. **0049** exige 0046 y 0047.
+- **0048 → 0050:** las dos redefinen `scheduler_run`; 0050 exige 0048. **0051** depende solo de 0023/0043/0044.
+- **0052 al final:** su política RESTRICTIVA `ba_mfa_required` solo cubre las tablas que existen al aplicarla; 0046,
+  0047, 0048, 0050 y 0051 crean tablas, así que van antes (ensayo C2: con 0052 antes, el resultado difiere).
+- Las llamadas a `has_permission` / `is_company_member` que 0052 redefine se resuelven al ejecutarse (mismo oid,
+  `create or replace`): no imponen orden.
+
+**Rollback:** el orden inverso exacto, `0052 → 0051 → 0050 → 0049 → 0048 → 0047 → 0046 → 0053`. Aplicar una etiqueta
+posterior antes de tiempo no aplica nada (por ejemplo `staging:migrate-0046` antes de 0053): el ensayo lo comprueba.
 
 ## 2. Precondiciones (todas antes del paso 1)
 
 1. **Autorización escrita por migración**, una por ejecución y en el orden de §1.
 2. **Commit de promoción (E3): preparado y verificado en local, SIN commit ni push** (requiere autorización). Contenido:
    - `supabase/drafts/00NN_*.sql` → `supabase/migrations/`, `00NN_rollback.sql` → `supabase/rollback/`; `supabase/drafts/` desaparece;
-   - los ocho nombres en un bloque **`STAGING_ONLY=( … )`** de `scripts/staging/apply-migrations.sh`, añadido a `ORDER`
+   - los ocho nombres, en el orden de §1, en un bloque **`STAGING_ONLY=( … )`** de `scripts/staging/apply-migrations.sh`, añadido a `ORDER`
      al ejecutarse (`ORDER+=("${STAGING_ONLY[@]}")`). El bloque `ORDER=( … )` sigue terminando en 0045 y es lo único que
-     lee el plan de Production (`scripts/production/lib.sh`, **sin cambios**): Production sigue con sus 39 migraciones;
+     lee el plan de Production (`scripts/production/lib.sh`), que añade 0046–0053 como su propia fase 3 (`PHASE3`, mismo orden);
    - etiquetas `staging:migrate-0046` … `staging:migrate-0053` en `.github/workflows/staging.yml` (condición del job,
      `MODE`, `DO_STRIPE/DO_VERCEL/DO_TESTS` apagados, `SINGLE_RUN`, `SINGLE_DRAFT` con el nombre exacto); su guarda lee
      `ORDER` y `STAGING_ONLY`;
-   - los ocho casos en `scripts/staging/verify-step.sh` (matriz 153, objetos, nada posterior registrado, programador
+   - los ocho casos en `scripts/staging/verify-step.sh` (matriz 153, objetos, nada posterior **en el orden de Staging** registrado, programador
      apagado, `ba_mfa_required` en cada tabla, 12 ayudantes sin `anon`);
    - **`supabase/inspect/inspect_migration_state_staging.sql`** (nuevo, solo Staging): copia de la consulta de Production
      con tres detecciones corregidas. **Hallado por el ensayo:** con la consulta de Production, después de 0046 Staging
@@ -98,13 +113,13 @@ mantener un único orden. 0053 corrige un defecto de seguridad: si el propietari
 ## 4. Ejecución, paso a paso
 
 **Antes:** etiqueta `staging:check` (solo lectura: `DRY_RUN=1 VERIFY_0014A=1`). Salida esperada exacta tras la
-promoción: `Environment marker: staging` · `No pending migrations.` · `Held (draft not approved …): 0046_assistant_action_kinds 0047_assistant_writes
-0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope` ·
+promoción: `Environment marker: staging` · `No pending migrations.` · `Held (draft not approved …): 0053_definer_helper_scope 0046_assistant_action_kinds
+0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa` ·
 las 16 políticas de Storage · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.`
 `staging:check` **no** imprime el número de registros, la matriz `role_permissions` ni `verify_after_migrations`
 (eso lo hace el paso `1·verify`, solo en modo `migrate`). «No pending» sin `~ … changed` sí prueba que las 43
 migraciones de `ORDER` están registradas con el mismo SHA-256. El número exacto de registros (43) lo confirma el
-respaldo de §3 (`expect_applied=43`); la matriz (153), el primer `verify-step` (0046).
+respaldo de §3 (`expect_applied=43`); la matriz (153), el primer `verify-step` (0053).
 
 **Resultado real (E1, 2026-12-08, Staging run #95, `47969482896`, commit 68183b1, antes de la promoción):**
 `Environment marker: staging` · `No pending migrations.` · sin `Held` ni `~ changed` · 16 políticas de Storage
@@ -117,20 +132,20 @@ Cualquier `~ <migración> changed since it was applied` o una migración ≤ 004
 
 | Paso | Salida esperada del run | Registros | Comprobación adicional (verify-step) |
 |---|---|---|---|
-| 0046 | `OK: dry run lists exactly 0046_…` · `→ applying 0046_assistant_action_kinds` · `up to date and verified` · `verify_0014a: OK` | 44 | tabla `assistant_action_kinds` |
-| 0047 | ídem | 45 | `document_emails`, `assistant_decide_strong` |
-| 0048 | ídem | 46 | `scheduler_runs`, `scheduler_run` |
-| 0049 | ídem | 47 | tipo `inventory_po_draft` en `assistant_action_kinds` |
-| 0050 | ídem | 48 | `scheduler_settings`, `scheduler_set_job`; ninguna empresa con tareas encendidas |
-| 0051 | ídem | 49 | `inventory_ledger_settings`, `inventory_ledger_status` |
-| 0052 | ídem | 50 | `mfa_session_status`; `ba_mfa_required` en cada tabla con `company_id` / `user_id` |
-| 0053 | ídem | 51 | `ba_private.helper_trusted`, `ba_private.inv_on_hand`; ninguna función auxiliar ejecutable por `anon` |
+| 0053 | `OK: dry run lists exactly 0053_…` · `→ applying 0053_definer_helper_scope` · `up to date and verified` · `verify_0014a: OK` | 44 | `ba_private.helper_trusted`, `ba_private.inv_on_hand`; ninguna función auxiliar ejecutable por `anon` |
+| 0046 | ídem | 45 | tabla `assistant_action_kinds` |
+| 0047 | ídem | 46 | `document_emails`, `assistant_decide_strong` |
+| 0048 | ídem | 47 | `scheduler_runs`, `scheduler_run` |
+| 0049 | ídem | 48 | tipo `inventory_po_draft` en `assistant_action_kinds` |
+| 0050 | ídem | 49 | `scheduler_settings`, `scheduler_set_job`; ninguna empresa con tareas encendidas |
+| 0051 | ídem | 50 | `inventory_ledger_settings`, `inventory_ledger_status` |
+| 0052 | ídem | 51 | `mfa_session_status`; `ba_mfa_required` en cada tabla con `company_id` / `user_id` |
 
 En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / documentos / membresías sin cambios.
 
 **Entre pasos:** si una salida no coincide exactamente, **parar** y no poner la siguiente etiqueta.
 
-## 5. Comprobaciones posteriores (después de 0053)
+## 5. Comprobaciones posteriores (después de 0052, el último paso)
 
 1. `staging:check`: `No pending migrations.`, 51 `✓`, `verify_after_migrations` igual que antes, `verify_0014a: OK`.
 2. `staging-backup.yml` otra vez (`expect_applied=51`) y conservar el artefacto.
@@ -144,16 +159,17 @@ En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / do
 |---|---|
 | Un paso falla **antes** de escribir (guardas, plan distinto) | Nada que revertir: el script se detiene sin cambios. Revisar la salida y repetir con autorización. |
 | Falla dentro de la migración | Cada borrador es una transacción (`begin … commit`): no queda nada a medias. El registro no se escribe. |
-| Aplicado, pero `verify-step` o la app fallan | **A. Rollback**, en orden inverso, solo de lo aplicado: `psql -f supabase/rollback/00NN_rollback.sql` y luego `delete from ba_meta.applied_migrations where name = '<00NN_…>'`. Los rollbacks se niegan (sin cambiar nada) si una migración posterior sigue aplicada o si ya hay datos del módulo; en ese caso, apagar la función desde la app en lugar de revertir. |
+| Aplicado, pero `verify-step` o la app fallan | **A. Rollback**, en orden inverso (`0052 → … → 0046 → 0053`), solo de lo aplicado: `psql -f supabase/rollback/00NN_rollback.sql` y luego `delete from ba_meta.applied_migrations where name = '<00NN_…>'`. Los rollbacks se niegan (sin cambiar nada) si una migración posterior sigue aplicada o si ya hay datos del módulo; en ese caso, apagar la función desde la app en lugar de revertir. |
 | Daño mayor o datos afectados | **B. Restaurar** el volcado del §3 en una base vacía (`pg_restore --no-owner --no-acl`), o la copia / PITR de la plataforma. |
 | 0053 rechaza algo legítimo (una pantalla muestra vacío un saldo o una existencia que el usuario sí puede ver) | Revertir solo 0053 (`0053_rollback.sql`, sin datos, inmediato) y reportar el caso; ningún otro borrador depende de 0053. |
 | Usuarios bloqueados por MFA tras 0052 | Revertir 0052 es inmediato (sin datos) y deja la app pidiendo el código, pero sin que la base de datos lo exija. Para una sola persona, tras verificar su identidad: `scripts/ops/mfa-reset.mjs` (simulación primero; `--apply --confirm`) o Supabase → Authentication → usuario → borrar su factor (`docs/MFA.md` § «Recuperación»). |
 
-**Ensayado en local** (`scripts/staging/rehearse-0046-0053.sh`, 83 / 0): Staging 0001–0045 reconstruido con el
+**Ensayado en local** (`scripts/staging/rehearse-0046-0053.sh`, 134 / 0, 2026-12-11, orden de §1): Staging 0001–0045 reconstruido con el
 `apply-migrations.sh` real y los refs fijados; promoción en una copia temporal; los ocho borradores aplicados uno
 por ejecución (dry run exacto, nada escrito en el dry run, aplicación sola, `verify_0014a` OK, registros +1,
-matriz 153, objetos presentes, datos intactos); aprobar 0049 o 0052 solos no aplica nada; estado final (RLS, MFA
-`aal1` / `aal2`, programador apagado); **recuperación A** 0053 → 0046 con huella del catálogo idéntica a 0045 y los
+matriz 153, objetos presentes, datos intactos); aprobar 0049 o 0052 solos no aplica nada; la etiqueta de 0046 antes
+de 0053 se detiene sin escribir; el orden de Staging es igual a `PHASE3` de Production; estado final (RLS, MFA
+`aal1` / `aal2`, programador apagado); **recuperación A** 0052 → … → 0046 → 0053 con huella del catálogo idéntica a 0045 y los
 ocho retenidos otra vez; rollback fuera de orden rechazado; **recuperación B** con `pg_restore`: catálogo y datos
 idénticos.
 
@@ -186,7 +202,7 @@ esperada, se para y se informa.
 | E1 | Etiqueta `staging:check` | Nada (solo lectura) | Salida de §4 «Antes» con 43 filas; si Staging difiere de lo registrado (2026-11-18), parar |
 | E2 | Respaldo `staging-backup.yml` (`expect_applied=43`) + volcado propio del propietario | Artefacto cifrado | §3 |
 | E3 | Commit de promoción (§2.2) y push | Repositorio; la Preview se redespliega (sin cambio funcional) | CI en verde; `staging:check` lista los 8 como `Held` |
-| E4…E11 | `staging:migrate-0046` … `staging:migrate-0053`, uno por vez (o 0053 primero si el propietario lo decide) | **Base de datos de Staging** | Tabla de §4 en cada paso; registros 44 → 51 |
+| E4…E11 | `staging:migrate-0053`, luego `staging:migrate-0046` … `staging:migrate-0052`, uno por vez (orden de §1) | **Base de datos de Staging** | Tabla de §4 en cada paso; registros 44 → 51 |
 | E12 | `staging:check` + respaldo `expect_applied=51` | Artefacto | §5.1–5.2 |
 | E13 | Variables de la Preview (Vercel, destino `preview`): `CRON_SECRET`; opcionales Resend / Anthropic | Vercel (solo Preview) + redeploy | Configuración → Integraciones las muestra «configuradas» |
 | E14 | Secreto `STAGING_CRON_SECRET` y variable `STAGING_URL` en GitHub | GitHub | etiqueta `staging:scheduler-pass` → `HTTP 200`, `ok: true` |

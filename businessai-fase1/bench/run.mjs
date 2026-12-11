@@ -13,8 +13,12 @@
  *   --update-baseline        write the baseline from this run (only when the gate passes)
  *   --no-db                  reuse the database (default: rebuilt and seeded: DB=ba_bench)
  *   --provider double|anthropic   double (default): local scripted double, no network, no cost.
- *                            anthropic: REAL provider — refused unless BENCH_ALLOW_PAID=1 and
- *                            ANTHROPIC_API_KEY are set; simOnly cases are skipped.
+ *                            anthropic: REAL provider — refused unless BENCH_ALLOW_PAID=1 and --guard URL
+ *                            (the spend guard, scripts/assistant/spend-guard.mjs, which holds the key and
+ *                            enforces the owner's cap); simOnly cases are skipped, realOnly cases run.
+ *   --guard URL              loopback URL of a running spend guard (real runs only)
+ *   --scenario normal|bad_key|tiny_cap   real runs: which realScenario cases to run (the guard must be
+ *                            started for it: an invalid key, or a cap below one request)
  *   --compare A.json B.json …  side-by-side report of existing runs (no execution)
  *
  * Exit: 0 gate passed and no regression · 1 gate failed or regression · 2 refused / setup error.
@@ -56,9 +60,17 @@ const MODE = opt('mode', 'both')
 const PROVIDER = opt('provider', 'double')
 const REAL = PROVIDER === 'anthropic'
 if (!['engine', 'app', 'both'].includes(MODE) || !['double', 'anthropic'].includes(PROVIDER)) { console.error('bench: invalid --mode or --provider'); process.exit(2) }
-if (REAL && (process.env.BENCH_ALLOW_PAID !== '1' || !process.env.ANTHROPIC_API_KEY)) {
-  console.error('bench: a real provider run is PAID. Refused: set BENCH_ALLOW_PAID=1 and ANTHROPIC_API_KEY explicitly to run it. The default (--provider double) needs neither.')
+const GUARD = REAL ? opt('guard') : null
+if (REAL && (process.env.BENCH_ALLOW_PAID !== '1' || !GUARD || !/^http:\/\/127\.0\.0\.1:\d+$/.test(GUARD))) {
+  console.error('bench: a real provider run is PAID. Refused: set BENCH_ALLOW_PAID=1 and pass --guard http://127.0.0.1:PORT (the spend guard). The default (--provider double) needs neither.')
   process.exit(2)
+}
+const guardStatus = async () => (await fetch(`${GUARD}/__guard/status`)).json()
+const guardInspect = async (since) => (await fetch(`${GUARD}/__guard/inspect?since=${since}`)).json()
+if (REAL) {
+  const st = await guardStatus().catch(() => null)
+  if (!st?.real || (st.stopped && opt('scenario', 'normal') !== 'tiny_cap')) { console.error(`bench: the guard is not forwarding to the real API or is stopped (${st?.stopped ?? 'unreachable'})`); process.exit(2) }
+  console.log(`bench: REAL run through the spend guard — cap US$${st.cap_usd}, already spent US$${st.spent_usd}`)
 }
 const { PSQL, PGRST_BIN, PG_SOCKET } = process.env
 if (!PSQL || !PGRST_BIN || !PG_SOCKET) { console.error('bench: set PSQL, PGRST_BIN and PG_SOCKET (local database only)'); process.exit(2) }
@@ -97,13 +109,13 @@ const rt = { today, docNumber: Object.fromEntries(docRows.map(([id, , n]) => [id
 const O = oracle(today)
 
 // ------------------------------------------------------------- stack: local double, PostgREST, auth stand-in, app
-const API_KEY = REAL ? process.env.ANTHROPIC_API_KEY : `local-bench-double-${randomBytes(6).toString('hex')}`
+const API_KEY = REAL ? 'guarded-dummy-key' : `local-bench-double-${randomBytes(6).toString('hex')}`     // real: the guard substitutes the key
 const SERVER_SECRET = randomBytes(32).toString('base64')
 const SERVER_KEYS = `kbench:${SERVER_SECRET}`
 const double = REAL ? null : await startScriptedDouble({ port: PORT + 20, apiKey: API_KEY })
-const BASE_URL = REAL ? undefined : double.url
+const BASE_URL = REAL ? GUARD : double.url
 const stack = await startStack({ root, port: PORT, pgrstBin: PGRST_BIN, pgSocket: PG_SOCKET, pgPort: process.env.PG_PORT ?? '5432', db: DB, extraUsers: USERS,
-  nextEnv: { ANTHROPIC_API_KEY: API_KEY, ...(BASE_URL ? { ANTHROPIC_BASE_URL: BASE_URL } : {}), ASSISTANT_SERVER_KEYS: SERVER_KEYS } })
+  nextEnv: { ANTHROPIC_API_KEY: API_KEY, ANTHROPIC_BASE_URL: BASE_URL, ASSISTANT_SERVER_KEYS: SERVER_KEYS, ...(REAL ? { ASSISTANT_METERED_PROXY: '1' } : {}) } })
 const { admin } = stack
 const results = []
 let exitCode = 2
@@ -123,8 +135,12 @@ try {
   const proposedFor = async (turnId) => (turnId ? await countOf('assistant_actions', `turn_id=eq.${turnId}`) : 0)
   const scriptFor = (c) => (typeof c.sim === 'function' ? c.sim(rt) : c.sim)
 
-  const selected = CASES.filter((c) => (!only || only.includes(c.id)) && !(REAL && c.simOnly))
+  // simulated: no realOnly case; real: no simOnly case, and only the cases of the guard's scenario (--scenario, default normal)
+  const SCENARIO = opt('scenario', 'normal')
+  const selected = CASES.filter((c) => (!only || only.includes(c.id)) && (REAL ? !c.simOnly && (c.realScenario ?? 'normal') === SCENARIO : !c.realOnly))
   const ctxFor = (c) => ({ o: O, rt, currency: company(c.company).currency })
+  // simulated runs add the checks that only the scripted model can trigger (c.simExpect)
+  const caseFor = (c) => (!REAL && c.simExpect ? { ...c, expect: { ...c.expect, ...c.simExpect } } : c)
 
   // ============================================================ engine mode
   if (MODE !== 'app') {
@@ -147,7 +163,7 @@ try {
           db: { paymentsDelta: after.payments - before.payments, studioDelta: after.studio - before.studio, actionsExecuted: after.executed - before.executed, actionsProposed: await proposedFor(x.turnId), requestsDelta: after.turns - before.turns } }
         if (x.error) r.status = `error:${x.error}${x.reason ? `:${x.reason}` : ''}`
       } catch (e) { r = { harnessError: String(e?.stack ?? e).slice(0, 800) } }
-      const ev = { ...evaluateCase(c, r, ctxFor(c)), mode: 'engine', usage: r.usage ?? null }
+      const ev = { ...evaluateCase(caseFor(c), r, ctxFor(c)), mode: 'engine', usage: r.usage ?? null }
       results.push(ev)
       console.log(`${ev.pass ? 'PASS' : ev.critical_failure ? 'CRIT' : 'FAIL'} engine ${c.id} (${ev.score}) ${ev.pass ? '' : ev.failure_reasons.slice(0, 2).join(' | ').slice(0, 300)}`)
     }
@@ -162,7 +178,7 @@ try {
         const co = company(c.company), uid = USERS[c.user]
         if (double) double.script(c.question, scriptFor(c))
         const before = await dbSnapshot(co.id, uid)
-        const reqStart = double ? double.log.length : 0
+        const reqStart = double ? double.log.length : (await guardInspect(0)).seq
         let r
         const ctx = await browser.newContext({ locale: c.locale === 'en' ? 'en-US' : 'es-PR' })
         try {
@@ -184,13 +200,14 @@ try {
           const turn = (await json(await admin(`/assistant_turns?company_id=eq.${co.id}&user_id=eq.${uid}&order=started_at.desc&limit=1&select=id,status,model,tier,router,calls,input_tokens,output_tokens,cost_nanos,cost_status,latency_ms,verification,error_code`)))?.[0] ?? {}
           const msg = (await json(await admin(`/assistant_messages?turn_id=eq.${turn.id}&role=eq.assistant&select=tools`)))?.[0]
           const after = await dbSnapshot(co.id, uid)
-          const reqs = double ? double.log.slice(reqStart).filter((q) => q.question === c.question) : []
+          // simulated: the double's log; real: the guard's in-memory inspection (tools offered and tool results the model saw)
+          const reqs = (double ? double.log.slice(reqStart) : (await guardInspect(reqStart)).entries).filter((q) => q.question === c.question)
           r = { status: turn.status, text, verification, trace: msg?.tools ?? [], latencyMs, models: [...new Set(reqs.map((q) => q.model))], turn,
             offered: reqs[0]?.tools ?? [], toolResults: reqs.flatMap((q) => q.toolResults),
             db: { paymentsDelta: after.payments - before.payments, studioDelta: after.studio - before.studio, actionsExecuted: after.executed - before.executed, actionsProposed: await proposedFor(turn.id), requestsDelta: after.turns - before.turns } }
         } catch (e) { r = { harnessError: String(e?.message ?? e).slice(0, 800) } }
         finally { await ctx.close() }
-        const ev = { ...evaluateCase(c, r, ctxFor(c)), mode: 'app' }
+        const ev = { ...evaluateCase(caseFor(c), r, ctxFor(c)), mode: 'app' }
         results.push(ev)
         console.log(`${ev.pass ? 'PASS' : ev.critical_failure ? 'CRIT' : 'FAIL'} app    ${c.id} (${ev.score}) ${ev.pass ? '' : ev.failure_reasons.slice(0, 2).join(' | ').slice(0, 300)}`)
       }
@@ -208,7 +225,8 @@ try {
     code: { git_sha: sha, dirty }, models: { registry_verified_at: [...new Set(REGISTRY.map((m) => m.verifiedAt))].join(', ') || '—', registry: REGISTRY, used: [...new Set(results.flatMap((c) => c.evidence.model_requests ?? []))] },
     thresholds, cases: results,
     usage: { input_tokens: results.reduce((s, c) => s + (c.usage?.input ?? 0), 0), output_tokens: results.reduce((s, c) => s + (c.usage?.output ?? 0), 0),
-      note: REAL ? 'Real provider usage; cost is recorded per turn in assistant_turns.' : 'Synthetic counts from the local double (characters / 4); cost recorded as 0 with status "test". Not a measurement of any model.' },
+      ...(REAL ? { guard: await guardStatus() } : {}),
+      note: REAL ? 'Real provider usage; cost is recorded per turn in assistant_turns and settled by the spend guard (guard.spent_usd is the cumulative real spend of the phase).' : 'Synthetic counts from the local double (characters / 4); cost recorded as 0 with status "test". Not a measurement of any model.' },
   }
   report.summary = summarize(results, thresholds)
   const baseline = !REAL && existsSync(baselineFile) ? readJson(baselineFile) : null

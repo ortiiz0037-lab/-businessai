@@ -16,7 +16,10 @@
 #   4. relationship integrity: the 4 cross-company counts are 0;
 #   5. 0010 impact: no subscription breaks 0010's plan key (PASS/FAIL); whether existing companies would lose
 #      creation rights or are at plan limits is reported as a yes/no BLOCKER for the owner's decision, no counts;
-#   6. verify_after_migrations baseline 0,12,4,2,t,12,11,0,,,f,t.
+#   6. verify_after_migrations baseline 0,12,4,2,t,12,11,0,,,f,t;
+#   7. phase 3 preparation (yes/no BLOCKERs, no counts): users with an enrolled MFA factor (0052 needs the app
+#      with the second step deployed first, risk R7) and public company/user tables that no repository migration
+#      creates (0052 would add its restrictive policy to them too, risk R13).
 # Env: PRODUCTION_DB_URL, [PG_BIN] — or SQL_TRANSPORT=https (no DB URL; see sql-https.mjs), [SUPABASE_ACCESS_TOKEN].
 # =====================================================================
 set -uo pipefail
@@ -76,6 +79,14 @@ yesno over_member_limit_0011 "companies above their plan's member limit after 00
 
 echo "== 6. verify_after_migrations baseline"
 ok "$( [[ "$(ro -f "$INS/verify_after_migrations.sql" | tr '|' ',')" == "$VERIFY_BASELINE" ]] && echo match || echo differs)" match "verification baseline before 0005 (supabase/RUNBOOK.md §3)"
+
+echo "== 7. Phase 3 preparation (yes/no only, no counts)"
+mfa="$(roh -f "$INS/inspect_mfa_factors.sql")" || { echo "ERROR: inspect_mfa_factors failed"; exit 1; }
+cat_snap="$(roh -f "$INS/inspect_catalog_snapshot.sql")" || { echo "ERROR: inspect_catalog_snapshot failed"; exit 1; }
+p3() { local v; v="$(col "$1" <<<"$2")"; if ! [[ "$v" =~ ^[0-9]+$ ]]; then fail=1; echo "FAIL: $3 (could not be read)"; elif (( v > 0 )); then echo "BLOCKER: $3"; else echo "PASS: no — $3"; fi; }
+p3 users_with_verified_factor "$mfa" "users already have a verified MFA factor (0052_mfa only after the app with the second step is deployed: MFA_APP_READY)"
+p3 unknown_company_tables "$cat_snap" "public company/user tables not created by any repository migration (review before 0052_mfa, risk R13)"
+p3 unknown_public_tables "$cat_snap" "public tables not created by any repository migration (review)"
 
 [[ $fail -eq 0 ]] && echo "OK: Production matches the inspection; next migration 0005_security_baseline" || echo "STOPPED: Production differs from the inspection: review before any migration"
 exit $fail

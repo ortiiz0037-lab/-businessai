@@ -1,9 +1,9 @@
 -- STAGING copy of inspect_migration_state.sql (used only by .github/workflows/staging.yml step 1·verify and
--- scripts/staging/rehearse-0046-0053.sh). Production keeps using inspect_migration_state.sql, unchanged.
--- It differs ONLY in three detections, so that Staging reads correctly AFTER the Staging-only 0046 / 0052:
---   0005 does not count 0052's ba_mfa_required policy; 0040 and 0041 accept 0046's kinds foreign key.
--- On any database without 0046 / 0052 the output is identical; tests/staging-scripts.test.ts enforces that
--- this file is exactly the Production file plus those three changes.
+-- scripts/staging/rehearse-0046-0053.sh). Production uses inspect_migration_state.sql.
+-- Both files carry the same three detections that read correctly AFTER 0046 / 0052 (0005 does not count 0052's
+-- ba_mfa_required policy; 0040 and 0041 accept 0046's kinds foreign key). The Production file ADDS only the
+-- phase-3 rows 0046 … 0053 between its [phase 3 detections] markers (Staging tracks them in ba_meta);
+-- tests/staging-scripts.test.ts enforces that this file is exactly the Production file without those blocks.
 -- =====================================================================
 -- READ-ONLY: which repository migrations are REALLY applied (any project).
 -- =====================================================================

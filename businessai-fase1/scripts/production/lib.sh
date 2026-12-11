@@ -7,14 +7,27 @@ STAGING_REF=wbfpvxptoujgvflljasc      # businessai-staging: always refused here
 
 _lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# Production order = the ORDER of scripts/staging/apply-migrations.sh from 0005 on (the same list Staging
-# and the local Production rehearsal, scenario 53, use). One source of truth.
+# Production order = phases 1 and 2: the ORDER of scripts/staging/apply-migrations.sh from 0005 on (the same
+# list Staging and the local Production rehearsal, scenario 53, use; it ends at 0045), then phase 3 (below).
 prod_order() {
   sed -n '/^ORDER=(/,/^)/p' "$_lib_dir/../staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+' | sed -n '/^0005_security_baseline$/,$p'
+  printf '%s\n' $PHASE3
 }
 # Phase 1 (security, compatible with the current main app): the first five of the order.
 PHASE1="0005_security_baseline 0007_storage_company_assets 0009_private_signatures 0006_payments_document_fk 0008_definer_function_grants"
 is_phase1() { [[ " $PHASE1 " == *" $1 "* ]]; }
+# Phase 3 (assistant actions, scheduler, inventory ledger, MFA, helper scope): after 0045, in the order proven by
+# scripts/production/rehearse-0005-0053.sh (docs/PRODUCTION_MIGRATION_PLAN.md §13.2): 0053 first (no data, it only
+# narrows 12 helpers), 0052 LAST (its restrictive policy must reach every table created before it).
+PHASE3="0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa"
+is_phase3() { [[ " $PHASE3 " == *" $1 "* ]]; }
+prod_phase() { if is_phase1 "$1"; then echo 1; elif is_phase3 "$1"; then echo 3; else echo 2; fi; }
+# Phase-3 expectations after each step (measured by rehearse-0005-0053.sh; independent of Supabase-owned objects):
+#   assistant action kinds (rows of public.assistant_action_kinds, '' = table absent) and permission matrix rows.
+declare -A KINDS_AFTER=(
+  [0053_definer_helper_scope]='' [0046_assistant_action_kinds]=6 [0047_assistant_writes]=11 [0048_scheduler]=11
+  [0049_assistant_operations]=19 [0050_scheduler_controls]=19 [0051_inventory_ledger]=19 [0052_mfa]=19
+)
 
 # verify_after_migrations.sql (one row, '|' → ',') expected on Production BEFORE phase 1 and AFTER each phase-1
 # step: supabase/RUNBOOK.md §3. Columns: ba_table_policies, old_table_policies, audit_policies,

@@ -113,7 +113,7 @@ Fase 2 en local, sin commit**.
 | `src/lib/assistant/tools.ts` | Fachada: reúne las herramientas (29 en la Fase 1, 39 con la Fase 2) en un orden FIJO (parte del prompt y de su caché) y todas las acciones en `ACTIONS`. |
 | `src/lib/assistant/actions.ts` | Contrato de una acción (`defineAction`: tipo, módulo, nivel, permisos, payload zod, `execute`) y el ejecutor genérico `runAction`. |
 | `src/lib/assistant/service.ts` | Reclama la acción con la firma del servidor, ejecuta la registrada para su tipo, guarda el progreso firmado y la completa. Mismos códigos de error que antes (`unknown_kind`, `invalid_payload`, …). |
-| `supabase/migrations/0046_assistant_action_kinds.sql` | **Borrador con `STAGING-GATE`** (Staging solo con `staging:migrate-0046`; no está en el plan de Production). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/rollback/0046_rollback.sql`. |
+| `supabase/migrations/0046_assistant_action_kinds.sql` | **Borrador con `STAGING-GATE`** (Staging solo con `staging:migrate-0046`; Production: fase 3, `PHASE3_APPROVED=yes`, orden `0053 → 0046 … → 0052`). Tabla `assistant_action_kinds` (tipo, módulo, nivel, permisos); `assistant_propose` lee nivel y permisos de ella; `assistant_actions.kind` pasa a ser clave foránea; solo el nivel `draft` está habilitado. Rollback: `supabase/rollback/0046_rollback.sql`. |
 
 Añadir una acción de un módulo = declararla con `defineAction` en su módulo, añadirla a `ACTIONS` y
 registrarla en `assistant_action_kinds` (migración). `tests/assistant-actions.test.ts` exige que todo tipo

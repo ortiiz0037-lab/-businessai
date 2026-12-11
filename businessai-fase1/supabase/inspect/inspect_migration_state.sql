@@ -29,7 +29,8 @@ e as (
     to_regprocedure('public.is_company_member(uuid)') is not null as f_member,
     -- 0005
     (select count(*) from pg_policies where schemaname = 'public'
-       and tablename in ('clients', 'documents', 'payments') and policyname like 'ba\_%') as ba_table,
+       and tablename in ('clients', 'documents', 'payments') and policyname like 'ba\_%'
+       and policyname <> 'ba_mfa_required') as ba_table,  -- 0052's RESTRICTIVE MFA policy is not a 0005 policy
     (select count(*) from pg_policies where schemaname = 'public'
        and tablename in ('clients', 'documents', 'payments') and policyname not like 'ba\_%') as old_table,
     -- 0006
@@ -157,10 +158,14 @@ e as (
     to_regclass('public.catalog_items') is not null as t_catalog_items,
     to_regprocedure('public.catalog_save(uuid,uuid,text,text,text,text,text,bigint,numeric,boolean,integer)') is not null as f_catalog_save,
     -- 0040
+    -- (0046 replaces that check with a foreign key to assistant_action_kinds; its self-check requires the
+    --  0040 kinds there, so the 0046 foreign key also means 0040 is applied)
     exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_payment_voucher%') as k_assistant_finance,
+    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions')) as k_action_kinds_fk,
     -- 0041
     exists (select 1 from pg_constraint where conname = 'studio_brand_body_font_check' and pg_get_constraintdef(oid) like '%playfair%') as c_studio_fonts,
-    exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%') as k_studio_edit,
+    (exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_check' and pg_get_constraintdef(oid) like '%studio_edit%')
+     or exists (select 1 from pg_constraint where conname = 'assistant_actions_kind_fkey' and conrelid = to_regclass('public.assistant_actions'))) as k_studio_edit,  -- or 0046's kinds table (see 0040)
     -- 0042
     to_regclass('public.bank_connections') is not null as t_bank_connections,
     to_regclass('public.receipt_captures') is not null as t_receipt_captures,
@@ -172,6 +177,40 @@ e as (
     to_regclass('public.pos_shifts') is not null as t_pos_shifts,
     -- 0045
     exists (select 1 from pg_trigger where tgname = 'ba_snapshot_document_issue') as t_doc_snapshot,
+    -- [phase 3 detections (0046 … 0053), Production only: begin]
+    -- 0046
+    to_regclass('public.assistant_action_kinds') is not null as t_action_kinds,
+    exists (select 1 from pg_trigger where not tgisinternal and tgname = 'ba_assistant_action_kind_check') as g_action_kind_check,
+    -- 0047
+    to_regclass('public.document_emails') is not null as t_document_emails,
+    exists (select 1 from information_schema.columns where table_schema = 'public'
+              and table_name = 'assistant_actions' and column_name = 'confirm_digest') as c_confirm_digest,
+    -- 0048
+    to_regclass('public.scheduler_runs') is not null as t_scheduler_runs,
+    exists (select 1 from information_schema.columns where table_schema = 'public'
+              and table_name = 'collection_settings' and column_name = 'auto_send') as c_auto_send,
+    -- 0049
+    to_regprocedure('public.assistant_enabled_kinds()') is not null as f_enabled_kinds,
+    -- 0050
+    to_regclass('public.scheduler_settings') is not null as t_scheduler_settings,
+    exists (select 1 from information_schema.columns where table_schema = 'public'
+              and table_name = 'scheduler_runs' and column_name = 'trigger') as c_runs_trigger,
+    -- 0051
+    to_regclass('public.inventory_ledger_settings') is not null as t_inv_ledger_settings,
+    exists (select 1 from pg_trigger where not tgisinternal and tgname = 'ba_inventory_ledger') as g_inv_ledger,
+    -- 0052 (its restrictive policy must be on EVERY public company/user table with RLS: missing = 0)
+    to_regprocedure('ba_private.mfa_ok()') is not null as f_mfa_ok,
+    to_regprocedure('ba_private.require_mfa()') is not null as f_require_mfa,
+    (select count(*) from pg_policies where schemaname = 'public' and policyname = 'ba_mfa_required') as mfa_pol,
+    (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity
+        and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname in ('company_id', 'user_id') and not a.attisdropped)
+        and not exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname
+                          and p.policyname = 'ba_mfa_required')) as mfa_missing,
+    -- 0053
+    to_regprocedure('ba_private.helper_trusted()') is not null as f_helper_trusted,
+    to_regprocedure('ba_private.inv_on_hand(uuid,uuid,uuid,uuid)') is not null as f_inv_on_hand,
+    -- [phase 3 detections: end]
     -- staging bookkeeping (absent in Production)
     to_regclass('ba_meta.applied_migrations') is not null as t_record,
     to_regclass('ba_meta.environment') is not null        as t_marker
@@ -389,8 +428,9 @@ r(ord, migration, applied_when, status, evidence) as (
   from e
   union all
   select 35, '0040_assistant_finance', 'assistant_actions kinds studio_collection_letter / studio_payment_voucher',
-    case when k_assistant_finance then 'applied' else 'not applied' end,
+    case when k_assistant_finance or k_action_kinds_fk then 'applied' else 'not applied' end,
     format('assistant_actions_kind_check includes studio_payment_voucher=%s', k_assistant_finance)
+      || case when k_action_kinds_fk then ' (kinds table of 0046 in place)' else '' end
   from e
   union all
   select 36, '0041_studio_advanced', 'studio_brand typefaces + assistant kind studio_edit',
@@ -421,5 +461,47 @@ r(ord, migration, applied_when, status, evidence) as (
     case when t_record or t_marker then 'present (staging?)' else 'absent' end,
     format('ba_meta.applied_migrations=%s ba_meta.environment=%s', t_record, t_marker)
   from e
+  -- [phase 3 detections (0046 … 0053), Production only: begin]
+  union all
+  select 42, '0046_assistant_action_kinds', 'assistant_action_kinds and trigger ba_assistant_action_kind_check exist',
+    case when t_action_kinds and g_action_kind_check then 'applied' when not (t_action_kinds or g_action_kind_check) then 'not applied' else 'PARTIAL — review' end,
+    format('assistant_action_kinds=%s ba_assistant_action_kind_check=%s', t_action_kinds, g_action_kind_check)
+  from e
+  union all
+  select 43, '0047_assistant_writes', 'document_emails and assistant_actions.confirm_digest exist',
+    case when t_document_emails and c_confirm_digest then 'applied' when not (t_document_emails or c_confirm_digest) then 'not applied' else 'PARTIAL — review' end,
+    format('document_emails=%s confirm_digest=%s', t_document_emails, c_confirm_digest)
+  from e
+  union all
+  select 44, '0048_scheduler', 'scheduler_runs and collection_settings.auto_send exist',
+    case when t_scheduler_runs and c_auto_send then 'applied' when not (t_scheduler_runs or c_auto_send) then 'not applied' else 'PARTIAL — review' end,
+    format('scheduler_runs=%s auto_send=%s', t_scheduler_runs, c_auto_send)
+  from e
+  union all
+  select 45, '0049_assistant_operations', 'function assistant_enabled_kinds() exists',
+    case when f_enabled_kinds then 'applied' else 'not applied' end, format('assistant_enabled_kinds=%s', f_enabled_kinds)
+  from e
+  union all
+  select 46, '0050_scheduler_controls', 'scheduler_settings and scheduler_runs.trigger exist',
+    case when t_scheduler_settings and c_runs_trigger then 'applied' when not (t_scheduler_settings or c_runs_trigger) then 'not applied' else 'PARTIAL — review' end,
+    format('scheduler_settings=%s scheduler_runs.trigger=%s', t_scheduler_settings, c_runs_trigger)
+  from e
+  union all
+  select 47, '0051_inventory_ledger', 'inventory_ledger_settings and trigger ba_inventory_ledger exist',
+    case when t_inv_ledger_settings and g_inv_ledger then 'applied' when not (t_inv_ledger_settings or g_inv_ledger) then 'not applied' else 'PARTIAL — review' end,
+    format('inventory_ledger_settings=%s ba_inventory_ledger=%s', t_inv_ledger_settings, g_inv_ledger)
+  from e
+  union all
+  select 48, '0052_mfa', 'mfa_ok, require_mfa and ba_mfa_required on every company/user table (missing = 0)',
+    case when f_mfa_ok and f_require_mfa and mfa_pol > 0 and mfa_missing = 0 then 'applied'
+         when not (f_mfa_ok or f_require_mfa) and mfa_pol = 0 then 'not applied' else 'PARTIAL — review' end,
+    format('mfa_ok=%s require_mfa=%s ba_mfa_required=%s tables_missing_it=%s', f_mfa_ok, f_require_mfa, mfa_pol, mfa_missing)
+  from e
+  union all
+  select 49, '0053_definer_helper_scope', 'ba_private.helper_trusted() and ba_private.inv_on_hand(uuid×4) exist',
+    case when f_helper_trusted and f_inv_on_hand then 'applied' when not (f_helper_trusted or f_inv_on_hand) then 'not applied' else 'PARTIAL — review' end,
+    format('helper_trusted=%s inv_on_hand=%s', f_helper_trusted, f_inv_on_hand)
+  from e
+  -- [phase 3 detections: end]
 )
 select migration, status, evidence, applied_when from r order by ord;

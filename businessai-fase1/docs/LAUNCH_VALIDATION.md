@@ -221,8 +221,9 @@ bases nuevas; `scheduler` 24/0 con el script de disparo, `mfa` 30/0 con el scrip
 ## 5. Bloqueos reales
 
 **Del propietario (autorizaciones y credenciales):**
-1. Autorizar el commit de promoción y cada migración 0046 → 0053 en Staging (`STAGING_PLAN_0046_0053.md`). 0053 es
-   una corrección de seguridad: puede aplicarse primero si el propietario lo prefiere.
+1. Autorizar el commit de promoción y cada migración 0046–0053 en Staging (`STAGING_PLAN_0046_0053.md`), en el orden
+   `0053 → 0046 → 0047 → 0048 → 0049 → 0050 → 0051 → 0052` (el mismo de la fase 3 de Production; 0053, la corrección
+   de seguridad, va primero).
 2. Credenciales reales en Vercel de Staging: Resend (`RESEND_API_KEY`, `EMAIL_FROM`), Anthropic (+ clave de
    servidor registrada) y `CRON_SECRET` (+ `STAGING_CRON_SECRET` en GitHub). La programación ya está preparada:
    `vercel.json` (Production, diaria) y `staging-scheduler.yml` (Staging, por etiqueta); falta decidir si Staging corre solo

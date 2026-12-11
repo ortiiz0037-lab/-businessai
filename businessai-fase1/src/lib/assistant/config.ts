@@ -9,12 +9,17 @@
  *                           The same key must be registered in the database.
  *   ASSISTANT_MODEL         optional: pins a REGISTERED model for the tiers it is approved for
  *   ASSISTANT_ROUTER=off    optional: one model (P2 policy) for every request
- *   ASSISTANT_ROUTER_POLICY=benchmark  optional: approved tiers come ONLY from human-approved real
- *                           benchmark runs (src/lib/intelligence/approvals.json); default: provisional
+ *   ASSISTANT_ROUTER_POLICY=benchmark  approved tiers come ONLY from human-approved real benchmark runs
+ *                           (src/lib/intelligence/approvals.json). ALWAYS on in production (the variable cannot
+ *                           turn it off there: no unapproved model is ever used silently; with no approval the
+ *                           assistant refuses with 'no_approved_model'). Elsewhere the default is provisional.
  *   ASSISTANT_TURN_DEADLINE_MS  optional, 10 000 – 55 000 (default 50 000; the
  *                           stream route allows 60 s of execution)
  *   ANTHROPIC_BASE_URL      optional; https only. Outside production a loopback http URL
  *                           is accepted for the local test double (costs are marked 'test')
+ *   ASSISTANT_METERED_PROXY=1  outside production only: the loopback URL is the SPEND GUARD of the real-provider
+ *                           tests (scripts/assistant/spend-guard.mjs), which forwards to the real API — costs
+ *                           are then real and recorded as such (not 'test')
  *   ASSISTANT_DISABLED=1    turns the assistant off
  */
 import { getAppEnv } from '@/lib/env'
@@ -36,10 +41,11 @@ export function readAssistantConfig(env: Record<string, string | undefined> = pr
   const baseURL = (env.ANTHROPIC_BASE_URL ?? '').trim() || undefined
   const appEnvironment = appEnv(env)
   if (baseURL && !baseUrlAllowed(baseURL, appEnvironment)) return { configured: false, reason: 'invalid_base_url' }
-  const testDouble = !!baseURL && new URL(baseURL).protocol === 'http:'
+  const metered = env.ASSISTANT_METERED_PROXY === '1' && appEnvironment !== 'production'
+  const testDouble = !!baseURL && new URL(baseURL).protocol === 'http:' && !metered
   const d = Number(env.ASSISTANT_TURN_DEADLINE_MS ?? 50000)
   return { configured: true, apiKey, baseURL, testDouble, serverKeys, pinnedModel: pinned, routerEnabled: env.ASSISTANT_ROUTER !== 'off',
-    routerPolicy: env.ASSISTANT_ROUTER_POLICY === 'benchmark' ? 'benchmark' : 'provisional',
+    routerPolicy: appEnvironment === 'production' || env.ASSISTANT_ROUTER_POLICY === 'benchmark' ? 'benchmark' : 'provisional',
     deadlineMs: Number.isFinite(d) ? Math.min(55000, Math.max(10000, Math.round(d))) : 50000 }
 }
 

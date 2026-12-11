@@ -23,11 +23,15 @@ describe('migration sequence', () => {
     const nums = names.map(num)
     expect(new Set(nums).size).toBe(nums.length)
   })
-  it('the staging ORDER lists every migration from 0005 once, in numeric order (0006 after 0009 by design)', () => {
+  it('the staging ORDER lists every migration from 0005 once, in numeric order up to 0045 (0006 after 0009 by design), then 0046 … in the phase-3 order', () => {
     for (const n of names.filter((x) => num(x) >= '0005')) expect(order.filter((o) => o === n)).toHaveLength(1)
-    const tail = order.filter((o) => num(o) >= '0010')
+    const tail = order.filter((o) => num(o) >= '0010' && num(o) <= '0045')
     expect(tail).toEqual([...tail].sort())
-    expect(order.at(-1)).toBe(names.at(-1))
+    // after 0045 come exactly the migrations from 0046, in Production's phase-3 order (0053 first, 0052 last:
+    // 0052's MFA policy must cover every table created before it); a new migration must be placed here on purpose
+    const after = order.slice(order.indexOf('0045_platform_stabilization') + 1)
+    expect([...after].sort()).toEqual(names.filter((x) => num(x) >= '0046'))
+    expect(after.at(-1)).toBe('0052_mfa')
   })
   it('every migration from 0005 has a rollback', () => {
     for (const n of names.filter((x) => num(x) >= '0005')) expect(existsSync(`${RB}/${num(n)}_rollback.sql`), n).toBe(true)

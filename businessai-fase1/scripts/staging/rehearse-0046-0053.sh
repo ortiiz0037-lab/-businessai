@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # =====================================================================
-# LOCAL rehearsal of the next Staging step: the drafts 0046 → 0053, ONE PER RUN, on a Staging that has
+# LOCAL rehearsal of the next Staging step: the drafts 0046–0053 in the Staging order (= Production's phase 3:
+# 0053 → 0046 → 0047 → 0048 → 0049 → 0050 → 0051 → 0052), ONE PER RUN, on a Staging that has
 # 0001–0045 (state since run #48), then both recovery paths. Never connects to Supabase: it refuses any
 # non-local PSQL and works on throw-away databases of a LOCAL PostgreSQL.
 #
 # The eight migrations are PROMOTED in the repository (supabase/migrations/ + supabase/rollback/, names
 # appended to ORDER after 0045) and each carries the STAGING-GATE line, so no Staging run applies one
-# without its own approval; the Production plan (scripts/production/lib.sh prod_order) stops at 0045.
+# without its own approval; the Production plan (scripts/production/lib.sh prod_order) adds them as phase 3.
 # The rehearsal works on a temporary copy of scripts/ + supabase/ + staging.yml and runs the REAL
 # apply-migrations.sh with the REAL pinned staging / production refs, simulating each label of
 # staging.yml step by step (SINGLE_DRAFT taken from the workflow file, SINGLE_LATER from ORDER, the
@@ -21,7 +22,7 @@
 #      Also: approving a LATER draft alone applies nothing (order kept); every promoted file is gated.
 #   3. End state: RLS isolation, MFA (a user with a verified factor at aal1 sees nothing, at aal2 sees
 #      its data; a user without a factor is unaffected), scheduler off by default.
-#   4. Recovery A (rollback scripts, no module data written): 0053 → 0046 in reverse order, deleting
+#   4. Recovery A (rollback scripts, no module data written): 0052 → 0051 … 0046 → 0053 (exact reverse), deleting
 #      each record → catalog fingerprint identical to step 0 and 0046–0053 held again.
 #   5. Recovery B (restore the step-1 dump into a new database): fingerprint and data identical.
 #
@@ -37,16 +38,16 @@ PG_BIN=${PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail 
 RUNAS=(); [[ "$PSQL_ADMIN" == runuser* ]] && RUNAS=(runuser -u postgres --)
 STG=wbfpvxptoujgvflljasc; PROD=rugqcumiuqrjbfwpuslm   # the pinned refs of .github/workflows/staging.yml
 DB=ba_rehearsal_s11
-STEPS=(0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa 0053_definer_helper_scope)
+STEPS=(0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa)
 # main objects that must exist after each step (type:name)
-OBJS=("table:assistant_action_kinds"
+OBJS=("private:helper_trusted private:inv_on_hand"
+      "table:assistant_action_kinds"
       "table:document_emails function:assistant_decide_strong"
       "table:scheduler_runs function:scheduler_run"
       "kind:inventory_po_draft"
       "table:scheduler_settings function:scheduler_set_job"
       "table:inventory_ledger_settings function:inventory_ledger_status"
-      "function:mfa_session_status policy:ba_mfa_required"
-      "private:helper_trusted private:inv_on_hand")
+      "function:mfa_session_status policy:ba_mfa_required")
 q() { $PSQL_ADMIN -X -q -v ON_ERROR_STOP=1 "$@"; }
 pass=0; fail=0
 ok() { if [[ "$1" == "$2" ]]; then pass=$((pass+1)); echo "PASS: $3"; else fail=$((fail+1)); echo "FAIL: $3 (got '$1', want '$2')"; fi; }
@@ -65,10 +66,13 @@ ok "$promo_ok/$([[ -e "$sb/drafts" ]] && echo drafts-dir || echo none)" "1/none"
 gated=0; for m in "${STEPS[@]}"; do grep -q '^-- STAGING-GATE: approval required' "$sb/migrations/$m.sql" && gated=$((gated+1)); done
 ok "$gated" "${#STEPS[@]}" "every promoted migration carries the STAGING-GATE line (none could be applied without approval)"
 ORDER_ALL=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')   # as staging.yml reads it
-ok "$(sed -n '/^0045_platform_stabilization$/,$p' <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ')" "${STEPS[*]}" "ORDER ends 0045 → 0046 … 0053, nothing after"
+ok "$(sed -n '/^0045_platform_stabilization$/,$p' <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ')" "${STEPS[*]}" "Staging order after 0045: 0053 → 0046 … 0051 → 0052, nothing after"
+ok "$(sed -n '/^0045_platform_stabilization$/,$p' <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ')" "$(bash -c 'source "$1/scripts/production/lib.sh"; printf "%s " $PHASE3' _ "$root" | sed 's/ $//')" \
+  "Staging order of 0046–0053 == Production's PHASE3 (scripts/production/lib.sh): Staging rehearses exactly Production's sequence"
 ok "$(for m in "${STEPS[@]}"; do grep -cx "$m" <<<"$ORDER_ALL"; done | paste -sd' ')" "1 1 1 1 1 1 1 1" "each of 0046–0053 appears exactly once in ORDER"
-ok "$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$root" | tail -1)/$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$root" | grep -c '^005\|^004[6-9]')" "0045_platform_stabilization/0" \
-  "Production plan (prod_order, unchanged lib.sh) still stops at 0045 and contains none of 0046–0053"
+ok "$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$root" | sed -n '/^0045_platform_stabilization$/,$p' | paste -sd' ')" \
+  "0045_platform_stabilization 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa" \
+  "Production plan (prod_order): 0045, then phase 3 in the proven order (0053 first, 0052 last; gated by PHASE3_APPROVED)"
 ok "$(sed -n '/^ORDER=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+' | tail -1)/$(sed -n '/^ORDER=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -c '005[0-9]_\|004[6-9]_')" "0045_platform_stabilization/0" \
   "the ORDER block (what Production reads) still ends at 0045; 0046–0053 are only in STAGING_ONLY"
 mig() { local u="$1"; shift; (cd "$root" && env STAGING_DB_URL="$u" STAGING_PROJECT_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" EXPECT_STAGING_REF="$STG" "$@" bash scripts/staging/apply-migrations.sh 2>&1); }
@@ -120,7 +124,7 @@ echo "== 1. Backup before the first step (owner's logical dump, §1b)"
 
 echo "== 2. One draft per run, in order"
 o="$(mig "$(url $DB)" APPROVED_DRAFTS=0049_assistant_operations)"
-ok "$(grep -c '^→ applying' <<<"$o")" 0 "approving a later draft alone (0049) applies nothing: 0046 is held first"
+ok "$(grep -c '^→ applying' <<<"$o")" 0 "approving a later draft alone (0049) applies nothing: 0053 is held first"
 o="$(mig "$(url $DB)" APPROVED_DRAFTS=0052_mfa)"
 ok "$(grep -c '^→ applying' <<<"$o")" 0 "approving 0052 alone applies nothing either"
 obj_ok() { # type:name ... → "ok" or the first missing one
@@ -168,7 +172,9 @@ label_run() { # label db → prints the run log; returns non-zero where the work
 ok "$(for l in 0045 0054 0099; do pinned "staging:migrate-$l"; echo; done | paste -sd'|')" "0045_platform_stabilization||" "labels: 0045 pins only 0045; unknown labels (0054, 0099) pin nothing"
 o="$(label_run staging:migrate-0054 $DB 2>&1)"; ok "$?/$(grep -c 'no draft is pinned' <<<"$o")" "1/1" "an unknown label (staging:migrate-0054) stops before touching the database"
 o="$(label_run staging:migrate-0047 $DB 2>&1)"; ok "$?/$(grep -c '^STOP: the dry run does not list exactly 0047_assistant_writes' <<<"$o")/$(grep -c '→ applying' <<<"$o")" "1/1/0" \
-  "label staging:migrate-0047 out of order (0046 not applied yet): the dry-run guard stops, nothing applied"
+  "label staging:migrate-0047 out of order (0053 and 0046 not applied yet): the dry-run guard stops, nothing applied"
+o="$(label_run staging:migrate-0046 $DB 2>&1)"; ok "$?/$(grep -c '^STOP: the dry run does not list exactly 0046_assistant_action_kinds' <<<"$o")/$(grep -c '→ applying' <<<"$o")" "1/1/0" \
+  "label staging:migrate-0046 before 0053: the dry-run guard stops, nothing applied (0053 goes first)"
 for i in "${!STEPS[@]}"; do
   m=${STEPS[$i]}; rest=("${STEPS[@]:$((i+1))}"); label="staging:migrate-${m%%_*}"
   fp $DB > "$WORK/fp_pre"
@@ -187,7 +193,7 @@ for i in "${!STEPS[@]}"; do
   ok "$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '✓' <<<"$o")/$(grep -c '^STATE_OK$' <<<"$o")" "1/$((base_records+1+i))/1" "$label confirm: verify_0014a OK, $((base_records+1+i)) recorded, 0001–0045 state as planned"
   ok "$(grep -c "^OK: dry run lists exactly $m$" <<<"$o")/$(grep -c "^OK: $m verified (read-only)$" <<<"$o")/$(grep -c '^FAIL' <<<"$o")" "1/1/0" "$label verify-step.sh (read-only checks of the step) passes"
   [[ $rc == 0 ]] || grep -E '^(FAIL|ERROR|STOP)|error' <<<"$o" | head -8 | sed 's/^/    /'
-  ok "$(q -d $DB -tA -c "select count(*) from ba_meta.applied_migrations where name > '$m'")" 0 "$label: nothing after $m recorded"
+  ok "$(q -d $DB -tA -c "select count(*) from ba_meta.applied_migrations where name in ($( ((${#rest[@]})) && printf "'%s'," "${rest[@]}" | sed 's/,$//' || echo "''"))")" 0 "$label: nothing after $m (in the Staging order) recorded"
   ok "$(q -d $DB -tA -c "select count(*) from public.role_permissions")" 153 "$m permission matrix: still 153 rows"
   read -ra want <<<"${OBJS[$i]}"; ok "$(obj_ok $DB "${want[@]}")" ok "$m main objects present (${OBJS[$i]})"
   ok "$(counts $DB)" "$base_counts" "$m existing companies / clients / documents / memberships unchanged"
@@ -197,7 +203,7 @@ o="$(cd "$root" && STAGING_DB_URL="$(url $DB)" EXPECT_STAGING_REF="$STG" PRODUCT
 ok "$?" 1 "verify-step.sh refuses an unknown step"
 o="$(cd "$root" && STAGING_DB_URL="$(url $DB)&x=$PROD" EXPECT_STAGING_REF="$STG" PRODUCTION_PROJECT_REF="$PROD" bash scripts/staging/verify-step.sh 0046_assistant_action_kinds 2>&1)"
 ok "$(grep -c 'PRODUCTION' <<<"$o")" 1 "verify-step.sh refuses a URL that mentions the production project"
-o="$(mig "$(url $DB)" DRY_RUN=1 EXPECT_NONE=1)"; ok "$(grep -c '^No pending migrations' <<<"$o")" 1 "after 0053: nothing pending"
+o="$(mig "$(url $DB)" DRY_RUN=1 EXPECT_NONE=1)"; ok "$(grep -c '^No pending migrations' <<<"$o")" 1 "after 0052 (the last step): nothing pending"
 
 echo "== 3. End state"
 as() { q -d $DB -tA -c "begin; select set_config('request.jwt.claims', '{\"sub\":\"$1\",\"role\":\"authenticated\",\"aal\":\"$2\"}', true); set local role authenticated; $3; rollback;" | sed -n 2p; }
@@ -213,7 +219,7 @@ ok "$(as d1000000-0000-4000-8000-000000000002 aal2 "select coalesce(public.payab
 ok "$(q -d $DB -tA -c "select count(*) from public.scheduler_settings where enabled")" 0 "scheduler: no company has an automatic job switched on after the migration"
 ok "$(counts $DB)" "$base_counts" "data unchanged at the end"
 
-echo "== 4. Recovery A: rollbacks 0053 → 0046 (each record removed from ba_meta.applied_migrations)"
+echo "== 4. Recovery A: rollbacks in the exact reverse order 0052 → 0051 … 0046 → 0053 (each record removed from ba_meta.applied_migrations)"
 q -d postgres -c "create database ${DB}_rb template $DB" >/dev/null
 rb_ok=1
 for (( i=${#STEPS[@]}-1; i>=0; i-- )); do

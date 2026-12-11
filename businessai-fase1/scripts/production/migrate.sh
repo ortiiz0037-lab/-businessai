@@ -16,7 +16,11 @@
 # Phase 2 (0010 onwards) also needs PHASE2_DECISION (owner decision on companies without a subscription,
 # docs/PRODUCTION_GRACE_OPTIONS.md): "a" (apply with Stripe LIVE ready) or "b" (grace period, once its own
 # migration exists and was applied) — otherwise it refuses. Postponing (option c) simply means no phase 2 run.
-# Env: PRODUCTION_DB_URL, TARGET, MODE, [PHASE2_DECISION], [PG_BIN]. Prints no data, no URL.
+# Phase 3 (0053, 0046 … 0052, docs/PRODUCTION_MIGRATION_PLAN.md §13) also needs PHASE3_APPROVED=yes (a separate
+# owner decision) and, for 0052_mfa, MFA_APP_READY=yes: the owner confirms that the app deployed on Production
+# already asks for the second factor (otherwise 0052 would lock out users who enrolled one; risk R7).
+# Env: PRODUCTION_DB_URL, TARGET, MODE, [PHASE2_DECISION], [PHASE3_APPROVED], [MFA_APP_READY], [PG_BIN].
+# Prints no data, no URL.
 #   SQL_TRANSPORT=https: MODE=plan only, over the read-only HTTPS endpoint (sql-https.mjs); no DB URL.
 # =====================================================================
 set -uo pipefail
@@ -33,14 +37,20 @@ if [[ "${SQL_TRANSPORT:-psql}" == https ]]; then
 else
   strict_production_url "${PRODUCTION_DB_URL:-}" || exit 1
 fi
-prod_order | grep -qx -- "$TARGET" || { echo "ERROR: '$TARGET' is not a Production migration (0005 … 0045 in ORDER)"; exit 1; }
+grep -qx -- "$TARGET" <<<"$(prod_order)" || { echo "ERROR: '$TARGET' is not a Production migration (0005 … 0045 in ORDER, then phase 3: $PHASE3)"; exit 1; }
 file="$ROOT/supabase/migrations/$TARGET.sql"; [[ -f "$file" ]] || { echo "ERROR: $TARGET.sql not found"; exit 1; }
 if ! is_phase1 "$TARGET"; then
   case "${PHASE2_DECISION:-}" in
     a) ;;
     b) [[ -n "$(ls "$ROOT"/supabase/migrations/*grace*.sql 2>/dev/null)" ]] || { echo "ERROR: decision b (grace period) needs its reviewed grace migration first; none exists yet. Nothing was done."; exit 1; } ;;
-    *) echo "ERROR: $TARGET is phase 2: it needs the owner's decision on companies without a subscription (PHASE2_DECISION = a or b; see docs/PRODUCTION_GRACE_OPTIONS.md). Nothing was done."; exit 1 ;;
+    *) echo "ERROR: $TARGET is phase $(prod_phase "$TARGET"): it needs the owner's decision on companies without a subscription (PHASE2_DECISION = a or b; see docs/PRODUCTION_GRACE_OPTIONS.md). Nothing was done."; exit 1 ;;
   esac
+fi
+if is_phase3 "$TARGET"; then
+  [[ "${PHASE3_APPROVED:-}" == yes ]] || { echo "ERROR: $TARGET is phase 3: it needs the owner's separate approval (PHASE3_APPROVED = yes; docs/PRODUCTION_MIGRATION_PLAN.md §13.8). Nothing was done."; exit 1; }
+  if [[ "$TARGET" == 0052_mfa ]]; then
+    [[ "${MFA_APP_READY:-}" == yes ]] || { echo "ERROR: 0052_mfa needs MFA_APP_READY = yes: the owner confirms the app deployed on Production asks for the second factor (otherwise users with an enrolled factor are locked out; supabase/inspect/inspect_mfa_factors.sql). Nothing was done."; exit 1; }
+  fi
 fi
 if (( HTTPS )); then
   ro() { node "$here/sql-https.mjs" -tA "$@"; }
@@ -57,7 +67,7 @@ next="$(next_migration <<<"$state")" || { echo "$next"; echo "Nothing was done."
 echo "next migration in ORDER: $next"
 ok "$next" "$TARGET" "the requested migration is exactly the next one"
 [[ $fail -eq 0 ]] || { echo "STOPPED: $TARGET is not the next migration. Nothing was done."; exit 1; }
-echo "file: $TARGET.sql · sha256 $(sha256sum "$file" | cut -c1-16) · $(wc -l < "$file") lines · phase $(is_phase1 "$TARGET" && echo 1 || echo 2)"
+echo "file: $TARGET.sql · sha256 $(sha256sum "$file" | cut -c1-16) · $(wc -l < "$file") lines · phase $(prod_phase "$TARGET")"
 verify_row() { ro -f "$ROOT/supabase/inspect/verify_after_migrations.sql" | tr '|' ','; }
 if is_phase1 "$TARGET"; then
   # The catalog must be exactly what the previous step left (RUNBOOK §3): otherwise Production changed since
@@ -89,6 +99,15 @@ if is_phase1 "$TARGET"; then
 fi
 [[ "$TARGET" == 0014a_permissions ]] && ok "$(ro -f "$ROOT/supabase/inspect/verify_0014a.sql" | tail -1)" OK "verify_0014a"
 declare -A MATRIX=([0037_studio_branches]=130 [0038_studio_finance]=130 [0039_catalog]=135 [0040_assistant_finance]=135 [0041_studio_advanced]=135 [0042_banking]=135 [0043_inventory]=143 [0044_pos]=153 [0045_platform_stabilization]=153)
+if is_phase3 "$TARGET"; then
+  MATRIX[$TARGET]=153
+  want_kinds="${KINDS_AFTER[$TARGET]}"
+  if [[ -z "$want_kinds" ]]; then
+    ok "$(ro -c "select to_regclass('public.assistant_action_kinds') is null")" t "assistant action kinds: table not created yet (0046 comes later)"
+  else
+    ok "$(ro -c "select count(*) from public.assistant_action_kinds")" "$want_kinds" "assistant action kinds: $want_kinds rows (levels draft / write / important only, by constraint)"
+  fi
+fi
 [[ -n "${MATRIX[$TARGET]:-}" ]] && ok "$(ro -c "select count(*) from public.role_permissions")" "${MATRIX[$TARGET]}" "permission matrix: ${MATRIX[$TARGET]} rows"
 [[ $fail -eq 0 ]] && echo "OK: $TARGET applied and verified on Production" || echo "STOPPED: $TARGET verification failed. It is NOT rolled back automatically: review (supabase/RUNBOOK.md §10)."
 exit $fail

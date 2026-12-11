@@ -151,7 +151,7 @@ El benchmark reproducible (datos ficticios, doble local, evaluador con fallos
 críticos, compuerta, regresiones) está en `bench/` y se documenta en
 [`docs/BENCHMARK.md`](BENCHMARK.md). El enrutador admite
 `ASSISTANT_ROUTER_POLICY=benchmark`, que usa solo aprobaciones humanas de
-corridas **reales** (`src/lib/intelligence/approvals.json`, vacío); la
-política de producción sigue siendo la provisional. Nueva herramienta
+corridas **reales** (`src/lib/intelligence/approvals.json`, vacío); en
+producción el código la fuerza siempre (sin aprobaciones, el asistente se niega a responder). Nueva herramienta
 `get_bank_overview` (0032, `bank.view`; saldo en libros solo con
 `accounting.view`) y canario por turno contra fugas del prompt.
