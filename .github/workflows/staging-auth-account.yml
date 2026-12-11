@@ -1,0 +1,45 @@
+name: Staging Auth account diagnosis (read-only)
+
+# label `staging:auth-account-diagnose` → READ-ONLY diagnosis of ONE Staging account's password-recovery path:
+# does an account exist for the address, its state, its Auth audit trail (recovery requested? deleted?) and how many
+# emails Auth handed to SMTP per day project-wide. Uses the existing STAGING_DB_URL in a READ ONLY transaction
+# (also default_transaction_read_only=on) and ends with ROLLBACK. The address is identified by its SHA-256 only;
+# nothing personal is printed (booleans, dates, counts, domains). Sends no email; no Auth, SMTP, user or
+# Production change. See scripts/staging/auth-account.sql.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    if: github.event.label.name == 'staging:auth-account-diagnose' && github.event.pull_request.head.repo.full_name == github.repository
+    concurrency: staging-auth-account
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: businessai-fase1
+    env:
+      PINNED_STAGING_REF: wbfpvxptoujgvflljasc
+      PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm
+      STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+      # sha256 of the normalised address (lower-case, trimmed) and of its local part; never the address itself
+      ACCOUNT_SHA256: 2155408459cb5abe4f56a3994d7491d0cfb56d2ff7ab86058efd638cb5ba6517
+      LOCAL_PART_SHA256: 74ed529e2459c5e640ce2e5ee200d029e2bdf56f51eb12aee288a6564035355b
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read-only diagnosis (staging only)
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: |
+          [ "$STAGING_PROJECT_REF" = "$PINNED_STAGING_REF" ] || { echo "ERROR: not the pinned staging project"; exit 1; }
+          [ -n "$STAGING_DB_URL" ] || { echo "ERROR: secret STAGING_DB_URL missing"; exit 1; }
+          case "$STAGING_DB_URL" in *"$PINNED_PRODUCTION_REF"*) echo "ERROR: refusing Production"; exit 1;; esac
+          case "$STAGING_DB_URL" in *"$PINNED_STAGING_REF"*) ;; *) echo "ERROR: STAGING_DB_URL is not the staging project"; exit 1;; esac
+          PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 \
+            psql "$STAGING_DB_URL" -X -q -v ON_ERROR_STOP=1 -P pager=off \
+              -v h="$ACCOUNT_SHA256" -v lh="$LOCAL_PART_SHA256" -f scripts/staging/auth-account.sql
