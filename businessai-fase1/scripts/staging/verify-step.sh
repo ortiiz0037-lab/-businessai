@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =====================================================================
-# Read-only checks after ONE of the drafts 0037–0053 was applied to STAGING
+# Read-only checks after ONE of the drafts 0037–0054 was applied to STAGING
 # (label staging:migrate-00NN in .github/workflows/staging.yml).
 # Writes nothing: every query runs with default_transaction_read_only=on.
 #   * the permission matrix (role_permissions) has the size expected after this step
 #     (130 → 130 → 135 → 135 → 135 → 135 → 143 → 153 → 153, docs/STAGING_STATUS.md §8; 0046–0053 add no
-#     permission: 153 at every step, docs/STAGING_PLAN_0046_0053.md §4);
-#   * from 0046 on: no LATER draft (in the Staging order: 0053, 0046 … 0052) is recorded (each needs its
+#     permission: 153 at every step, docs/STAGING_PLAN_0046_0053.md §4; nor does the Staging-only 0054);
+#   * from 0046 on (and for 0054): no LATER draft (in the Staging order: 0054, 0053, 0046 … 0052) is recorded (each needs its
 #     own label and approval);
 #   * the main objects of this migration exist (and, for 0042, the private
 #     Banking-evidence bucket with its 3 policies; for 0045, no write on the deletion
@@ -44,7 +44,8 @@ case "$step" in
   0051_inventory_ledger)       matrix=153; objs="table:inventory_ledger_settings function:inventory_ledger_status" ;;
   0052_mfa)                    matrix=153; objs="function:mfa_session_status" ;;
   0053_definer_helper_scope)   matrix=153; objs="private:helper_trusted private:inv_on_hand" ;;
-  *) echo "ERROR: unknown step '$step' (expected one of 0037_studio_branches … 0053_definer_helper_scope)"; exit 1 ;;
+  0054_ai_spend_guard)         matrix=153; objs="function:ai_spend_reserve function:ai_spend_settle function:ai_spend_status private:ai_spend_resume" ;;
+  *) echo "ERROR: unknown step '$step' (expected one of 0037_studio_branches … 0054_ai_spend_guard)"; exit 1 ;;
 esac
 
 fail=0
@@ -74,7 +75,7 @@ if [[ "$step" == 0045_platform_stabilization ]]; then
 fi
 if (( 10#${step:0:4} >= 46 )); then
   # "later" = after this step in the Staging order (ORDER then STAGING_ONLY, as staging.yml reads it), not by
-  # name: 0053 runs first among 0046–0053, so a name comparison would be wrong
+  # name: 0054 then 0053 run first, before 0046–0052, so a name comparison would be wrong
   later_q=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$here/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+' | sed -n "/^$step\$/,\$p" | tail -n +2 | sed "s/.*/'&'/" | paste -sd, -)
   ok "$([[ -z "$later_q" ]] && echo 0 || ro -c "select count(*) from ba_meta.applied_migrations where name in ($later_q)")" 0 "no later draft is recorded (each needs its own label and approval)"
 fi
@@ -87,6 +88,11 @@ fi
 if [[ "$step" == 0053_definer_helper_scope ]]; then
   ok "$(ro -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('invoice_paid','bill_status','inventory_on_hand','ledger_base_currency','payroll_run_published','bank_rec_closed','category_active','category_in_company','payables_company_gone','fs_class','finance_object_bill','hr_object_employee') and has_function_privilege('anon', p.oid, 'execute')")" 0 "no read helper is executable by anon"
   ok "$(ro -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('invoice_paid','bill_status','inventory_on_hand','ledger_base_currency','payroll_run_published','bank_rec_closed','category_active','category_in_company','payables_company_gone','fs_class','finance_object_bill','hr_object_employee') and pg_get_functiondef(p.oid) like '%helper_trusted%'")" 12 "the 12 read helpers check the caller (helper_trusted present in each body)"
+fi
+if [[ "$step" == 0054_ai_spend_guard ]]; then
+  # the Preview spend guard: US$4.50 cap, nothing spent or reserved, no model approved yet, only the service role
+  ok "$(ro -c "select concat_ws(',', cap_nanos, spent_nanos, reserved_nanos, stopped, cardinality(allowed_models)) from ba_private.ai_spend_state s, lateral (select coalesce(sum(cost_nanos) filter (where status in ('settled','released','expired','unsafe')), 0) spent_nanos, coalesce(sum(reserved_nanos) filter (where status = 'reserved'), 0) reserved_nanos from ba_private.ai_spend_calls) c, lateral (select s.stopped_at is not null stopped) x")" "4500000000,0,0,f,0" "spend guard: cap US\$4.50, nothing spent or reserved, not stopped, no model approved yet"
+  ok "$(ro -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'ai_spend_%' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))")" 0 "spend guard: no function executable by anon / authenticated"
 fi
 echo "rows (companies, memberships, clients, documents, payments): $(ro -c "select concat_ws(',', (select count(*) from public.companies), (select count(*) from public.memberships), (select count(*) from public.clients), (select count(*) from public.documents), (select count(*) from public.payments))")"
 [[ $fail -eq 0 ]] && echo "OK: $step verified (read-only)" || echo "STOPPED: $step verification failed. It is NOT rolled back automatically."

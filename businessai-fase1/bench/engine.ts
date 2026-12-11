@@ -51,7 +51,7 @@ export async function runEngineTurn(i: EngineTurnInput): Promise<EngineTurnResul
   const supabase = createClient(i.supabaseUrl, i.anonKey, { auth: { persistSession: false, autoRefreshToken: false }, global: { headers: { Authorization: `Bearer ${i.token}` } } })
   const serverKeys = parseServerKeys(i.serverKeys)
   if (!serverKeys.length) throw new Error('bench: invalid server key')
-  const cfg = { configured: true as const, apiKey: i.apiKey, baseURL: i.baseURL, testDouble: i.testDouble, serverKeys, pinnedModel: i.pinnedModel ?? null, routerEnabled: true,
+  const cfg = { configured: true as const, apiKey: i.apiKey, baseURL: i.baseURL, testDouble: i.testDouble, serverKeys, pinnedModel: i.pinnedModel ?? null, routerEnabled: true, spendGuard: false,
     routerPolicy: i.routerPolicy ?? 'provisional', deadlineMs: i.deadlineMs }
   const ac = new AbortController()
   const timer = i.cancelAfterMs ? setTimeout(() => ac.abort(), i.cancelAfterMs) : null

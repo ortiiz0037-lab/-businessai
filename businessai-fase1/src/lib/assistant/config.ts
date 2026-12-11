@@ -21,14 +21,23 @@
  *                           tests (scripts/assistant/spend-guard.mjs), which forwards to the real API — costs
  *                           are then real and recorded as such (not 'test')
  *   ASSISTANT_DISABLED=1    turns the assistant off
+ *
+ * PREVIEW SPEND GUARD (src/lib/intelligence/spend-guard.ts, migration 0054): required in the Preview
+ * (VERCEL_ENV=preview, or APP_ENV=staging outside Vercel Production). Every real call then reserves its worst
+ * case in the database (cap US$4.50) before it is sent. It needs the service-role server variables
+ * (the Supabase URL and the service-role key) and the provider at api.anthropic.com (or a loopback
+ * test double); otherwise the assistant does not start ('spend_guard_unavailable'). Never on Production.
  */
 import { getAppEnv } from '@/lib/env'
 import { findModel } from '@/lib/intelligence/registry'
 import { parseServerKeys, type ServerKey } from '@/lib/intelligence/server-auth'
+import { spendGuardApplies } from '@/lib/intelligence/spend-guard'
 
 export type AssistantConfig =
-  | { configured: true; apiKey: string; baseURL: string | undefined; testDouble: boolean; serverKeys: ServerKey[]; pinnedModel: string | null; routerEnabled: boolean; routerPolicy: 'provisional' | 'benchmark'; deadlineMs: number }
-  | { configured: false; reason: 'missing_key' | 'missing_server_key' | 'disabled' | 'invalid_base_url' | 'invalid_model' }
+  | { configured: true; apiKey: string; baseURL: string | undefined; testDouble: boolean; serverKeys: ServerKey[]; pinnedModel: string | null; routerEnabled: boolean; routerPolicy: 'provisional' | 'benchmark'; deadlineMs: number
+      /** every real provider call goes through the Preview spend guard */
+      spendGuard: boolean }
+  | { configured: false; reason: 'missing_key' | 'missing_server_key' | 'disabled' | 'invalid_base_url' | 'invalid_model' | 'spend_guard_unavailable' }
 
 export function readAssistantConfig(env: Record<string, string | undefined> = process.env): AssistantConfig {
   if (env.ASSISTANT_DISABLED === '1') return { configured: false, reason: 'disabled' }
@@ -44,7 +53,14 @@ export function readAssistantConfig(env: Record<string, string | undefined> = pr
   const metered = env.ASSISTANT_METERED_PROXY === '1' && appEnvironment !== 'production'
   const testDouble = !!baseURL && new URL(baseURL).protocol === 'http:' && !metered
   const d = Number(env.ASSISTANT_TURN_DEADLINE_MS ?? 50000)
-  return { configured: true, apiKey, baseURL, testDouble, serverKeys, pinnedModel: pinned, routerEnabled: env.ASSISTANT_ROUTER !== 'off',
+  const spendGuard = spendGuardApplies(env, testDouble)
+  if (spendGuard) {
+    // the guard keeps its record in the database through the service-role client; and real calls go only to the
+    // official API (a loopback URL is the local test double / guard of the tests)
+    if (!(env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim() || !(env.NEXT_PUBLIC_SUPABASE_URL ?? '').trim()) return { configured: false, reason: 'spend_guard_unavailable' }
+    if (baseURL && !(new URL(baseURL).hostname === 'api.anthropic.com' || ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname))) return { configured: false, reason: 'invalid_base_url' }
+  }
+  return { configured: true, apiKey, baseURL, testDouble, serverKeys, pinnedModel: pinned, routerEnabled: env.ASSISTANT_ROUTER !== 'off', spendGuard,
     routerPolicy: appEnvironment === 'production' || env.ASSISTANT_ROUTER_POLICY === 'benchmark' ? 'benchmark' : 'provisional',
     deadlineMs: Number.isFinite(d) ? Math.min(55000, Math.max(10000, Math.round(d))) : 50000 }
 }

@@ -12,11 +12,22 @@ const files = (...dirs: string[]) => dirs.flatMap((d) => walk(join(root, d))).fi
 const assistantCode = [...files('lib/assistant', 'lib/intelligence', 'components/assistant'), join(root, 'app/actions/assistant.ts'), join(root, 'app/api/assistant/stream/route.ts')]
 
 describe('assistant boundaries', () => {
-  it('never uses the service role (no admin client, no service-role key)', () => {
+  it('never uses the service role (no admin client, no service-role key) — except the Preview spend guard ledger', () => {
     for (const f of assistantCode) {
-      const s = readFileSync(f, 'utf8')
+      let s = readFileSync(f, 'utf8')
+      // the one exception (migration 0054): the spend guard's store, only public.ai_spend_* through supabaseSpendStore,
+      // built in providerFor; and the config checks the service-role variables exist before enabling the guard
+      if (f.endsWith('service.ts')) {
+        expect(s.match(/createAdminClient\(\)/g), f).toHaveLength(1)
+        expect(s, f).toMatch(/supabaseSpendStore\(\(fn, args\) => createAdminClient\(\)\.rpc\(fn, args\)\)/)
+        s = s.replace("import { createAdminClient } from '@/lib/supabase/admin'", '').replace('supabaseSpendStore((fn, args) => createAdminClient().rpc(fn, args))', '')
+      }
+      if (f.endsWith('config.ts')) s = s.replace(/[^\n]*SUPABASE_SERVICE_ROLE_KEY[^\n]*spend_guard_unavailable[^\n]*/, '')
       expect(s, f).not.toMatch(/supabase\/admin|createAdminClient|SUPABASE_SERVICE_ROLE_KEY|getServiceRoleConfig/)
     }
+    // the guard's store calls nothing but the guard's functions
+    const g = readFileSync('src/lib/intelligence/spend-guard.ts', 'utf8')
+    expect([...g.matchAll(/rpc\('([a-z_]+)'/g)].map((m) => m[1])).toEqual(['ai_spend_reserve', 'ai_spend_settle'])
   })
   it('secrets are read only on the server, never through NEXT_PUBLIC_ variables', () => {
     for (const f of assistantCode) {

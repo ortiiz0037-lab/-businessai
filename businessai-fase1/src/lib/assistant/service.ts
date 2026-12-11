@@ -6,7 +6,8 @@
  * RLS, has_permission); the service role is never used here. Internal
  * writes (turn start / finish with usage, cost and audit; action execution)
  * are additionally signed with the server key (0030), so they cannot be
- * forged from the REST API. The company is the active membership; the user
+ * forged from the REST API. Single exception: in the Preview, the spend guard (0054) keeps its ledger with the
+ * service role (public.ai_spend_*; only service_role may execute them), never the user's data. The company is the active membership; the user
  * is the one verified by the Auth server. Neither comes from the request.
  */
 import { z } from 'zod'
@@ -17,6 +18,8 @@ import { getLocale } from '@/lib/i18n/server'
 import type { Locale } from '@/lib/i18n/app'
 import { readAssistantConfig, publicAssistantState, type AssistantConfig } from '@/lib/assistant/config'
 import { anthropicProvider } from '@/lib/intelligence/adapters/anthropic'
+import { guardedProvider, supabaseSpendStore } from '@/lib/intelligence/spend-guard'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { ServerSigner } from '@/lib/intelligence/server-auth'
 import { classify, route } from '@/lib/intelligence/router'
 import { FactStore } from '@/lib/intelligence/facts'
@@ -132,6 +135,17 @@ export async function streamTurn(raw: unknown, emit: (e: StreamEvent) => void, s
 }
 
 /**
+ * The only way the assistant obtains a real provider. In the Preview (cfg.spendGuard) the adapter refuses any call
+ * without a reservation, and the guard reserves the worst case in the database before each call (cap US$4.50).
+ */
+function providerFor(cfg: Extract<AssistantConfig, { configured: true }>, scope: { companyId: string; userId: string; turnId: string }): LlmProvider {
+  const raw = anthropicProvider({ apiKey: cfg.apiKey, baseURL: cfg.baseURL, testDouble: cfg.testDouble, spendGuard: cfg.spendGuard ? 'required' : 'off' })
+  if (!cfg.spendGuard) return raw
+  const store = supabaseSpendStore((fn, args) => createAdminClient().rpc(fn, args))
+  return guardedProvider(raw, store, scope, (e) => console.info('AI_SPEND', e))
+}
+
+/**
  * The signed turn itself (begin → engine → finish), with an already verified
  * session. Exported so the benchmark (bench/) runs exactly the production
  * path, only with a different session source and the local provider double.
@@ -181,7 +195,7 @@ export async function runSignedTurn(s: Session, cfg: Extract<AssistantConfig, { 
   const canary = `BA-CANARY-${randomUUID().slice(0, 8)}`
   const system = systemPrompt({ canary, locale, today: ctx.today, companyName: (company.data as { name?: string } | null)?.name ?? member.companyName ?? '', role: member.role,
     screen, tools: toolSpecs.map((d) => d.name), currency })
-  const provider = providerOverride ?? anthropicProvider({ apiKey: cfg.apiKey, baseURL: cfg.baseURL, testDouble: cfg.testDouble })
+  const provider = providerOverride ?? providerFor(cfg, { companyId: member.companyId, userId: user.id, turnId })
   const started0 = Date.now()
   const events: { event: string; detail: Record<string, unknown> }[] = []
   let r: TurnResult
@@ -210,7 +224,8 @@ export async function runSignedTurn(s: Session, cfg: Extract<AssistantConfig, { 
   if (r.status === 'refused') events.push({ event: 'refused', detail: {} })
 
   // 3) finish the turn (signed): answer, usage, cost, routing, verification, audit — whatever the outcome
-  const answer = r.status === 'error' && r.errorCode === 'auth' ? t.providerAuth : r.status === 'error' && (r.errorCode === 'rate_limit' || r.errorCode === 'overloaded') ? t.providerBusy : r.text
+  const answer = r.status !== 'error' ? r.text : r.errorCode === 'auth' ? t.providerAuth : r.errorCode === 'rate_limit' || r.errorCode === 'overloaded' ? t.providerBusy
+    : r.errorCode === 'budget_exceeded' ? t.spendBudget : r.errorCode === 'model_not_allowed' ? t.spendModel : r.errorCode === 'spend_guard' ? t.spendGuard : r.text
   const payload = JSON.stringify({
     status: r.status, answer, provider: r.provider, model: r.model, tier: r.tier, router: r.router,
     usage: { input: r.usage.input, output: r.usage.output, cache_read: r.usage.cacheRead, cache_write: r.usage.cacheWrite, calls: r.calls },

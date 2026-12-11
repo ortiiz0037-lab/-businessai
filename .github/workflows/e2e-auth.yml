@@ -22,7 +22,7 @@ jobs:
       matrix:
         suite: [finance, finance-flows, studio, studio-branches, studio-finance, studio-advanced, catalog, assistant, assistant-s4, assistant-reads,
                 banking, inventory, pos, workforce, employee-link, payroll, crm, sweep, public,
-                assistant-writes, document-email, voice-conversation, scheduler, activity-notices, assistant-operations, scheduler-controls, inventory-ledger, clients-csv, platform-integration, mfa]
+                assistant-writes, document-email, voice-conversation, scheduler, activity-notices, assistant-operations, scheduler-controls, inventory-ledger, clients-csv, platform-integration, mfa, spend-guard]
     defaults:
       run:
         working-directory: businessai-fase1
@@ -80,6 +80,14 @@ jobs:
       - name: Local draft 0048 (scheduler)
         if: matrix.suite == 'scheduler' || matrix.suite == 'scheduler-controls' || matrix.suite == 'platform-integration'
         run: psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/migrations/0048_scheduler.sql >/dev/null
+      # The Preview AI spend guard depends on the LOCAL draft 0054 (Staging only: it refuses a database without the
+      # Staging marker, so the suite's database gets one). The suite runs the app with VERCEL_ENV=preview.
+      - name: Local draft 0054 (Preview AI spend guard)
+        if: matrix.suite == 'spend-guard'
+        run: |
+          psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -c "create schema if not exists ba_meta; create table if not exists ba_meta.environment (name text primary key check (name = 'staging')); insert into ba_meta.environment values ('staging') on conflict do nothing"
+          psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -f supabase/migrations/0054_ai_spend_guard.sql >/dev/null
+          psql -X -q -v ON_ERROR_STOP=1 -h "$PG_SOCKET" -p 5432 -U postgres -d ba_e2e_fin -c "select ba_private.ai_spend_allow_models(array['claude-haiku-5-5','claude-sonnet-5-5','claude-opus-5-5'])" >/dev/null
       # Pauses, "run now" and overdue invoices depend on the LOCAL draft 0050 (after 0048).
       - name: Local draft 0050 (scheduler controls)
         if: matrix.suite == 'scheduler-controls' || matrix.suite == 'platform-integration'

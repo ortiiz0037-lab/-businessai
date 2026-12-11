@@ -31,6 +31,9 @@ describe('migration sequence', () => {
     // 0052's MFA policy must cover every table created before it); a new migration must be placed here on purpose
     const after = order.slice(order.indexOf('0045_platform_stabilization') + 1)
     expect([...after].sort()).toEqual(names.filter((x) => num(x) >= '0046'))
+    // the Staging-only 0054 (Preview AI spend guard) FIRST (owner's decision, 2026-12-11), never part of
+    // Production's plan; then phase 3, 0052 last
+    expect(after[0]).toBe('0054_ai_spend_guard')
     expect(after.at(-1)).toBe('0052_mfa')
   })
   it('every migration from 0005 has a rollback', () => {

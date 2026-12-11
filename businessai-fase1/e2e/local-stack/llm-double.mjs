@@ -20,6 +20,7 @@ import { createServer } from 'node:http'
 
 export function startLlmDouble({ port, apiKey }) {
   const log = []
+  const counts = []   // token counts asked by the Preview spend guard (kept apart from the message log)
   let edits = 0   // S5: each proposed draft edit uses a different style (an edit that changes nothing is refused)
   const usage = { input_tokens: 120, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   const text = (t) => ({ type: 'text', text: t, citations: null })
@@ -68,6 +69,12 @@ export function startLlmDouble({ port, apiKey }) {
       if (req.headers.authorization !== `Bearer ${apiKey}` && req.headers['x-api-key'] !== apiKey) return error(401, 'authentication_error', 'invalid key')
       let body
       try { body = JSON.parse(raw) } catch { return error(400, 'invalid_request_error', 'bad json') }
+      // the token count (free endpoint) the Preview spend guard asks before each call: a rough count, never a message
+      if (req.url.startsWith('/v1/messages/count_tokens')) {
+        counts.push(Date.now())
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ input_tokens: Math.ceil(raw.length / 4) }))
+      }
       log.push({ headers: { version: req.headers['anthropic-version'] ?? null }, body })
       const es = !/Answer in English/.test(JSON.stringify(body.system))
       const msgs = body.messages
@@ -216,5 +223,5 @@ export function startLlmDouble({ port, apiKey }) {
     return parts.join('\n\n')
   }
 
-  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${port}`, log, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r) }) })))
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${port}`, log, counts, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r) }) })))
 }

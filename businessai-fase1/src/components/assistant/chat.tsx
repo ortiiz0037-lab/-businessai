@@ -157,6 +157,7 @@ function blockedText(status: AssistantStatus | null, locale: Locale): string | n
       case 'disabled': return t.disabled
       case 'missing_key': return t.notConfigured
       case 'missing_server_key': return t.notConfiguredServerKey
+      case 'spend_guard_unavailable': return t.spendGuardUnavailable
       case 'server_key_not_registered': return t.serverKeyNotRegistered
       default: return t.invalidConfig
     }

@@ -228,8 +228,10 @@ describe('staging.yml: what each label runs', () => {
     const order = [/\nORDER=\(([\s\S]*?)\n\)/, /\nSTAGING_ONLY=\(([\s\S]*?)\n\)/].flatMap((re) => re.exec(src)![1].match(/\d{4}[a-z]?_[a-z0-9_]+/g)!)
     expect(yml).toContain(`order=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' scripts/staging/apply-migrations.sh | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')`)
     const drafts = order.slice(order.indexOf('0037_studio_branches'))
-    expect(drafts.at(-1)).toBe('0052_mfa')   // 0046–0053 in Production's phase-3 order: 0053 first, 0052 last
-    expect(drafts).toHaveLength(17)
+    // after 0045: the Staging-only 0054 first, then 0046–0053 in Production's phase-3 order (0053 first, 0052 last)
+    expect(drafts.slice(drafts.indexOf('0045_platform_stabilization') + 1, drafts.indexOf('0045_platform_stabilization') + 3)).toEqual(['0054_ai_spend_guard', '0053_definer_helper_scope'])
+    expect(drafts.at(-1)).toBe('0052_mfa')
+    expect(drafts).toHaveLength(18)
     for (const d of drafts) {
       const label = `staging:migrate-${d.slice(0, 4)}`
       expect(flags(label), label).toEqual({ MODE: 'migrate', DO_MIGRATIONS: true, DO_STRIPE: false, DO_VERCEL: false, DO_TESTS: false, DO_PREVIEW_SUPABASE: false })
@@ -240,9 +242,9 @@ describe('staging.yml: what each label runs', () => {
       expect(existsSync(new URL(`../supabase/rollback/${d.slice(0, 4)}_rollback.sql`, import.meta.url)), d).toBe(true)
     }
     // anything else approves nothing and is not a single-draft run (the name never comes from the label text)
-    for (const l of ['staging:migrate-0054', 'staging:migrate-0037_studio_branches', 'staging:migrate-0046_assistant_action_kinds', 'staging:migrate-0045,0046', 'staging:migrate-0046,0047', 'staging:run'])
+    for (const l of ['staging:migrate-0055', 'staging:migrate-0037_studio_branches', 'staging:migrate-0046_assistant_action_kinds', 'staging:migrate-0045,0046', 'staging:migrate-0046,0047', 'staging:run'])
       expect([evalFor('SINGLE_RUN', l), evalFor('SINGLE_DRAFT', l)], l).toEqual([false, ''])
-    expect(yml).not.toContain("github.event.label.name == 'staging:migrate-0054'")
+    expect(yml).not.toContain("github.event.label.name == 'staging:migrate-0055'")
     // each label pins a different draft: no label can approve two
     expect(new Set(drafts.map((d) => evalFor('SINGLE_DRAFT', `staging:migrate-${d.slice(0, 4)}`))).size).toBe(drafts.length)
     // the shell of the guard: the drafts after the approved one, taken from ORDER
@@ -250,7 +252,8 @@ describe('staging.yml: what each label runs', () => {
     const later = (d: string) => execFileSync('bash', ['-c', `order="$(printf '%s\\n' ${order.join(' ')})"; SINGLE_DRAFT=${d}; ${laterLine}; printf '%s' "$later"`]).toString()
     expect(later('0037_studio_branches')).toBe(drafts.slice(1).join(' '))
     expect(later('0044_pos')).toBe(drafts.slice(drafts.indexOf('0045_platform_stabilization')).join(' '))
-    expect(later('0045_platform_stabilization')).toBe('0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
+    expect(later('0045_platform_stabilization')).toBe('0054_ai_spend_guard 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
+    expect(later('0054_ai_spend_guard')).toBe('0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
     expect(later('0053_definer_helper_scope')).toBe('0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
     expect(later('0046_assistant_action_kinds')).toBe('0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa')
     expect(later('0052_mfa')).toBe('')
@@ -370,10 +373,21 @@ describe('migrations: order, identifiers and transactions (apply-migrations.sh)'
     expect(prodBlock.at(-1)).toBe('0045_platform_stabilization')
     expect(prodBlock.some((n) => n >= '0046')).toBe(false)
     const only = /\nSTAGING_ONLY=\(\n([\s\S]*?)\n\)/.exec(script)![1].split('\n').map((l) => l.trim()).filter(Boolean)
-    expect(only).toEqual(['0053_definer_helper_scope', '0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler', '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa'])
-    // Staging rehearses exactly Production's phase 3 (scripts/production/lib.sh PHASE3, read by bash, not copied)
+    expect(only).toEqual(['0054_ai_spend_guard', '0053_definer_helper_scope', '0046_assistant_action_kinds', '0047_assistant_writes', '0048_scheduler', '0049_assistant_operations', '0050_scheduler_controls', '0051_inventory_ledger', '0052_mfa'])
+    // first the Staging-only 0054 (Preview AI spend guard; never in Production's plan), then exactly Production's
+    // phase 3 (scripts/production/lib.sh PHASE3, read by bash, not copied)
     const phase3 = execFileSync('bash', ['-c', 'source scripts/production/lib.sh; printf "%s\\n" $PHASE3']).toString().trim().split('\n')
-    expect(only).toEqual(phase3)
+    expect(only.slice(1)).toEqual(phase3)
+    expect(only[0]).toBe('0054_ai_spend_guard')
+    expect(phase3).not.toContain('0054_ai_spend_guard')
+    // nothing of Production (plan, scripts, workflows, inspection) names 0054 or the guard
+    const prodOrder = execFileSync('bash', ['-c', 'source scripts/production/lib.sh; prod_order']).toString()
+    expect(prodOrder).not.toMatch(/0054|ai_spend/)
+    const prodFiles = [...readdirSync(new URL('../scripts/production/', import.meta.url)).map((f) => `scripts/production/${f}`),
+      ...readdirSync(new URL('../../.github/workflows/', import.meta.url)).filter((f) => f.startsWith('production-')).map((f) => `../.github/workflows/${f}`)]
+    for (const f of prodFiles) expect(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), f).not.toMatch(/0054|ai_spend/)
+    expect(sql('0054_ai_spend_guard')).toMatch(/^-- STAGING-GATE: approval required \(Staging only: never part of the Production plan\)/m)
+    expect(sql('0054_ai_spend_guard')).toMatch(/BA0054: Staging only/)
     // "later" is the Staging order, never the name: verify-step.sh must not compare names (0053 runs first)
     const vs = readFileSync(new URL('../scripts/staging/verify-step.sh', import.meta.url), 'utf8')
     expect(vs).not.toContain("name > '$step'")

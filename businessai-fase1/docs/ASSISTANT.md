@@ -1,5 +1,20 @@
 # Asistente BusinessAI (Entrega 8)
 
+## Control de gasto de IA de la Preview (borrador 0054, exclusivo de Staging; prevalece sobre el texto de abajo)
+
+En la Preview (`VERCEL_ENV=preview`, o `APP_ENV=staging` fuera de Vercel Production) **toda** llamada real a Anthropic
+pasa por `src/lib/intelligence/spend-guard.ts`: modelo registrado y aprobado, conteo exacto de la entrada
+(`count_tokens`, gratuito), **reserva del peor caso** en la base de datos (`public.ai_spend_reserve`, fila bloqueada:
+todas las instancias comparten el tope **US$4.50**, que un `CHECK` impide subir), envío con un ticket de un solo uso
+(el adaptador rechaza cualquier envío sin él) y liquidación del coste real (`public.ai_spend_settle`). Rechazos
+(presupuesto, modelo no aprobado, controlador detenido o no disponible) ⇒ no se envía nada y el usuario ve un mensaje
+claro. Cada intento queda en `ba_private.ai_spend_calls` (empresa, usuario, turno, modelo, coste, tokens, resultado).
+Sin la service role en la Preview el asistente queda cerrado (`spend_guard_unavailable`). En Production está apagado y
+0054 no existe allí. Operación: `ba_private.ai_spend_allow_models(array[...])` (aprobar modelos; vacío al crear),
+`public.ai_spend_status()` (estado), `ba_private.ai_spend_resume()` (reanudar tras una parada por coste > reserva).
+Pruebas: `tests/spend-guard-server.test.ts`, `tests/spend-guard-db.test.ts`, `supabase/tests/local/138_ai_spend_guard.test.sql`,
+`e2e/spend-guard.auth.e2e.mjs`, escenario 65 del arnés.
+
 ## Asistente global · Operaciones: inventario, Workforce y cuentas por pagar (borrador 0049; prevalece sobre el texto de abajo)
 
 Estado: **en local, sin commit**. Depende de `supabase/migrations/0049_assistant_operations.sql` (STAGING-GATE) (requiere 0046 y 0047;

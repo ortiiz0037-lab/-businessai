@@ -5,6 +5,15 @@ código de cada borrador; E2E 30/30 con 0053; **2026-12-11: orden de Staging ali
 `0053 → 0046 → 0047 → 0048 → 0049 → 0050 → 0051 → 0052`**, ver §1). Nada de esto se ha ejecutado en Staging ni en Production.
 Cada paso necesita la autorización escrita del propietario. Production (`rugqcumiuqrjbfwpuslm`) queda fuera de este plan.
 
+> **Actualización 2026-12-11 — 0054 va primero.** Por decisión del propietario, la migración exclusiva de Staging
+> `0054_ai_spend_guard` (control de gasto de IA de la Preview, tope US$4.50) se aplica **antes** que este plan, justo
+> después de 0045, con su propia etiqueta `staging:migrate-0054` y su autorización. El orden de Staging tras 0045 es
+> `0054 → 0053 → 0046 → 0047 → 0048 → 0049 → 0050 → 0051 → 0052`; los pasos de este plan no cambian, pero el primero
+> (0053) solo puede aplicarse con 0054 ya aplicada (la guarda del workflow exige que el pendiente sea exactamente el
+> aprobado). 0054 no forma parte del plan de Production. Ensayo: `scripts/staging/rehearse-0046-0053.sh` (incluye
+> 0054 como primer paso y en la recuperación A como último rollback). Detalle: `docs/MIGRATIONS.md` (fila 0054) y
+> `docs/ASSISTANT.md` (control de gasto).
+
 ## 0. Punto de partida
 
 | | Estado |

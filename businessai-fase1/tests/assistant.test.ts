@@ -64,8 +64,10 @@ describe('configuration (server only, closed by default)', () => {
   it('production always routes with the benchmark policy (only human-approved models); elsewhere provisional by default', () => {
     expect(readAssistantConfig(env({ APP_ENV: 'production' }))).toMatchObject({ routerPolicy: 'benchmark' })
     expect(readAssistantConfig(env({ APP_ENV: 'production', ASSISTANT_ROUTER_POLICY: 'provisional' }))).toMatchObject({ routerPolicy: 'benchmark' })
-    expect(readAssistantConfig(env({ APP_ENV: 'staging' }))).toMatchObject({ routerPolicy: 'provisional' })
-    expect(readAssistantConfig(env({ APP_ENV: 'staging', ASSISTANT_ROUTER_POLICY: 'benchmark' }))).toMatchObject({ routerPolicy: 'benchmark' })
+    // staging: the Preview spend guard needs the service-role variables (tests/spend-guard-server.test.ts)
+    const sg = { SUPABASE_SERVICE_ROLE_KEY: 's', NEXT_PUBLIC_SUPABASE_URL: 'https://x.supabase.co' }
+    expect(readAssistantConfig(env({ APP_ENV: 'staging', ...sg }))).toMatchObject({ routerPolicy: 'provisional', spendGuard: true })
+    expect(readAssistantConfig(env({ APP_ENV: 'staging', ASSISTANT_ROUTER_POLICY: 'benchmark', ...sg }))).toMatchObject({ routerPolicy: 'benchmark' })
     // with no approval committed, the benchmark policy routes nothing: the request is refused, never served silently
     expect(route('P0', { pinnedModel: null, enabled: true, policy: 'benchmark', approvals: [] }, 't')).toBeNull()
     expect(route('P2', { pinnedModel: 'claude-opus-5-5', enabled: true, policy: 'benchmark', approvals: [] }, 't')).toBeNull()

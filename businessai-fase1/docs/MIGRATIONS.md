@@ -16,6 +16,13 @@
    0053 no depende de 0046–0052 (estado final idéntico, ensayado) y es una corrección de seguridad; 0052 va la
    última porque su política `ba_mfa_required` solo cubre las tablas que existen al aplicarla. El rollback es el
    orden inverso exacto. Staging y Production usan el mismo orden (una prueba lo exige).
+   **0054 (exclusiva de Staging) va PRIMERO en `STAGING_ONLY`, justo después de 0045** (decisión del propietario,
+   2026-12-11: activar y probar el control de gasto de IA antes de la fase 3). Orden de Staging tras 0045:
+   `0054 → 0053 → 0046 → … → 0052`. 0054 solo depende de 0001–0045 y del marcador `ba_meta.environment='staging'`;
+   ninguna migración de 0046–0053 depende de ella y la política MFA de 0052 solo cubre tablas de `public` (las de
+   0054 están en `ba_private`). Su rollback es independiente (se ensaya solo, con toda la fase 3 aplicada) y en el
+   orden inverso completo va el último. `STAGING_ONLY` sin 0054 sigue siendo exactamente `PHASE3` (una prueba lo
+   exige); 0054 no aparece en ningún plan, script ni workflow de Production (otra prueba lo exige).
 4. **Cada archivo es una transacción explícita** (`begin;` … `commit;`) con
    `set local lock_timeout` y verificación antes del `commit`.
 5. Las migraciones anteriores a 0010 conservan su orden histórico
@@ -68,7 +75,8 @@ Las pruebas de `tests/staging-scripts.test.ts` y `tests/migrations-sequence.test
 | 0051 | `0051_inventory_ledger.sql` | **Borrador promovido (`STAGING-GATE: approval required`): no aplicado en Staging ni en Production.** Staging solo lo aplica con su etiqueta `staging:migrate-0051` (una migración por ejecución); en Production es parte de la fase 3 (`scripts/production/lib.sh` `PHASE3`, exige `PHASE3_APPROVED=yes`), en el orden `0053 → 0046 … 0051 → 0052`, igual que en Staging. Inventario perpetuo en contabilidad (`inventory_ledger_settings`, `inventory_ledger_status`), APAGADO por defecto. Reversión: `supabase/rollback/0051_rollback.sql` (en orden inverso). |
 | 0052 | `0052_mfa.sql` | **Borrador promovido (`STAGING-GATE: approval required`): no aplicado en Staging ni en Production.** Staging solo lo aplica con su etiqueta `staging:migrate-0052` (una migración por ejecución); en Production es parte de la fase 3 (`scripts/production/lib.sh` `PHASE3`, exige `PHASE3_APPROVED=yes`), en el orden `0053 → 0046 … 0051 → 0052`, igual que en Staging. Verificación en dos pasos: política RESTRICTIVE `ba_mfa_required` en cada tabla con empresa/usuario (aal2 cuando el usuario tiene un factor verificado). Reversión: `supabase/rollback/0052_rollback.sql` (en orden inverso). |
 | 0053 | `0053_definer_helper_scope.sql` | **Borrador promovido (`STAGING-GATE: approval required`): no aplicado en Staging ni en Production.** Staging solo lo aplica con su etiqueta `staging:migrate-0053` (una migración por ejecución); en Production es parte de la fase 3 (`scripts/production/lib.sh` `PHASE3`, exige `PHASE3_APPROVED=yes`), en el orden `0053 → 0046 … 0051 → 0052`, igual que en Staging. Corrige 5 fugas de funciones auxiliares SECURITY DEFINER: `ba_private.helper_trusted` limita 12 ayudantes a los permisos de quien llama; ninguno ejecutable por `anon`. Reversión: `supabase/rollback/0053_rollback.sql` (en orden inverso). |
-| **0054** | — | **Siguiente número libre** |
+| 0054 | `0054_ai_spend_guard.sql` | **Borrador (`STAGING-GATE: approval required`), EXCLUSIVO de Staging: no aplicado en ningún entorno y nunca parte del plan de Production** (no está en `PHASE3`; la propia migración se niega sin el marcador `ba_meta.environment = 'staging'`). Controlador de gasto de IA del servidor para la Preview: límite acumulado US$4.50 (CHECK: no se puede subir), reserva del peor caso antes de cada llamada en una fila bloqueada (`FOR UPDATE`) que serializa todas las instancias, liquidación del coste real, registro por llamada (empresa, usuario, turno, modelo, coste, tokens, resultado), modelos aprobados por el propietario (`ba_private.ai_spend_allow_models`), parada si el coste supera la reserva (`ba_private.ai_spend_resume`). Solo `service_role` ejecuta `public.ai_spend_*`. Va **primera en `STAGING_ONLY`, justo después de 0045** (antes de 0053); Staging la aplica solo con su etiqueta `staging:migrate-0054`, y la fase 3 (0053, 0046…0052) espera a que esté aplicada. Pruebas: `supabase/tests/local/138_ai_spend_guard.test.sql`, `tests/spend-guard-server.test.ts`, `tests/spend-guard-db.test.ts`. Rollback: `supabase/rollback/0054_rollback.sql` (se niega si hay gasto registrado). |
+| **0055** | — | **Siguiente número libre** |
 
 ### Borradores y `staging:migrate` (hallazgo I12)
 

@@ -31,11 +31,15 @@ export type ModelRequest = {
   maxOutputTokens: number
   effort?: 'low' | 'medium' | 'high'
 }
-export type ModelResponse = { parts: Part[]; stop: StopReason; usage: Usage; model: string }
+export type ModelResponse = { parts: Part[]; stop: StopReason; usage: Usage; model: string; /** provider message id (logged by the spend guard) */ requestId?: string }
 export type CallOptions = { signal: AbortSignal; timeoutMs: number; onText?: (delta: string) => void }
 
 export type ProviderErrorCode = 'auth' | 'rate_limit' | 'overloaded' | 'bad_request' | 'network' | 'timeout' | 'cancelled' | 'unknown'
+  // Preview spend guard (src/lib/intelligence/spend-guard.ts): the call was NOT sent
+  | 'budget_exceeded' | 'model_not_allowed' | 'spend_guard'
 export class ProviderError extends Error {
+  /** true when the error came after the provider had started answering (a stream cut): the call may be billed */
+  started = false
   constructor(readonly code: ProviderErrorCode, readonly status: number | null) { super(`ASSISTANT_PROVIDER_${code.toUpperCase()}`) }
   /** Worth trying the next model of the chain (the request itself was valid). */
   get retriable() { return this.code === 'rate_limit' || this.code === 'overloaded' || this.code === 'network' || this.code === 'timeout' }

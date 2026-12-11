@@ -296,7 +296,7 @@ mig() { (cd "$HERE/../.." && env STAGING_DB_URL="$1" STAGING_PROJECT_REF="$MREF"
 o="$(PIN=otherref mig "$MURL" DRY_RUN=1 || true)"; check "$(grep -c 'not the pinned staging project' <<<"$o")" 1 "migrate: a different pinned ref is refused"
 o="$(mig "postgresql://postgres.$MREF@/mig?host=$WORK&port=$PORT&x=prodreftest0000000001" DRY_RUN=1 || true)"; check "$(grep -c 'PRODUCTION' <<<"$o")" 1 "migrate: production ref in the URL is refused"
 o="$(mig "postgresql://postgres@/mig?host=$WORK&port=$PORT&a=$MREF" DRY_RUN=1 || true)"; check "$(grep -c 'user/host is not the staging project' <<<"$o")" 1 "migrate: a user without the staging ref is refused"
-o="$(mig "$MURL" DRY_RUN=1)"; check "$(grep -c 'Pending: 0001_multitenant_core.* 0011_usage_limits 0014a_permissions$' <<<"$o")/$(grep -c 'Held (draft not approved.*): 0015_documents_lifecycle 0016_billing_hardening 0017_plan_features 0018_team 0019_crm 0020_workforce 0021_workforce_kiosk 0022_workforce_rules 0023_ledger 0024_payables 0025_receivables 0026_bank_reconciliation 0027_statements_budgets 0028_document_studio 0029_assistant 0030_intelligence_core 0031_intelligence_insights 0032_assistant_bank_summary 0033_workforce_hr 0034_payroll 0035_crm 0036_workforce_access_check 0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa$' <<<"$o")" "1/1" \
+o="$(mig "$MURL" DRY_RUN=1)"; check "$(grep -c 'Pending: 0001_multitenant_core.* 0011_usage_limits 0014a_permissions$' <<<"$o")/$(grep -c 'Held (draft not approved.*): 0015_documents_lifecycle 0016_billing_hardening 0017_plan_features 0018_team 0019_crm 0020_workforce 0021_workforce_kiosk 0022_workforce_rules 0023_ledger 0024_payables 0025_receivables 0026_bank_reconciliation 0027_statements_budgets 0028_document_studio 0029_assistant 0030_intelligence_core 0031_intelligence_insights 0032_assistant_bank_summary 0033_workforce_hr 0034_payroll 0035_crm 0036_workforce_access_check 0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization 0054_ai_spend_guard 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa$' <<<"$o")" "1/1" \
   "migrate plan: lists 0001…0011 and 0014a; the gated drafts 0015 and 0016 are HELD; writes nothing"
 check "$(psqlq -d mig -tA -c "select count(*) from pg_tables where schemaname='public'")" 0 "migrate plan: no table created"
 o="$(mig "$MURL" DRY_RUN=1 VERIFY_0014A=1)"; check "$(grep -c 'verify_0014a: 0014a_permissions not recorded yet' <<<"$o")" 1 "verify_0014a: skipped while 0014a is not recorded"
@@ -307,7 +307,7 @@ o="$(mig "$MURL" DRY_RUN=1 EXPECT_NONE=1 STATUS=1)"; check "$(grep -c '✓' <<<"
 check "$(psqlq -d mig -tA -c "select count(*) from ba_meta.applied_migrations where name = '0014a_permissions'")" 1 "migrate: the record stores the identifier 0014a_permissions"
 o="$(mig "$MURL" APPROVED_DRAFTS=0015)"; check "$(grep -c '^→ applying' <<<"$o")" 0 "migrate: a partial name approves nothing"
 o="$(mig "$MURL" APPROVED_DRAFTS=0015_documents_lifecycle)"
-check "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')/$(grep -c 'Held.*: 0016_billing_hardening 0017_plan_features 0018_team 0019_crm 0020_workforce 0021_workforce_kiosk 0022_workforce_rules 0023_ledger 0024_payables 0025_receivables 0026_bank_reconciliation 0027_statements_budgets 0028_document_studio 0029_assistant 0030_intelligence_core 0031_intelligence_insights 0032_assistant_bank_summary 0033_workforce_hr 0034_payroll 0035_crm 0036_workforce_access_check 0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa$' <<<"$o")" "applying 0015_documents_lifecycle /1" "migrate with APPROVED_DRAFTS=0015: applies 0015 only; 0016 still held"
+check "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')/$(grep -c 'Held.*: 0016_billing_hardening 0017_plan_features 0018_team 0019_crm 0020_workforce 0021_workforce_kiosk 0022_workforce_rules 0023_ledger 0024_payables 0025_receivables 0026_bank_reconciliation 0027_statements_budgets 0028_document_studio 0029_assistant 0030_intelligence_core 0031_intelligence_insights 0032_assistant_bank_summary 0033_workforce_hr 0034_payroll 0035_crm 0036_workforce_access_check 0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization 0054_ai_spend_guard 0053_definer_helper_scope 0046_assistant_action_kinds 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa$' <<<"$o")" "applying 0015_documents_lifecycle /1" "migrate with APPROVED_DRAFTS=0015: applies 0015 only; 0016 still held"
 o="$(mig "$MURL" APPROVED_DRAFTS=0016_billing_hardening,0017_plan_features,0018_team,0019_crm,0020_workforce,0021_workforce_kiosk,0022_workforce_rules,0023_ledger,0024_payables,0025_receivables,0026_bank_reconciliation,0027_statements_budgets,0028_document_studio,0029_assistant,0030_intelligence_core,0031_intelligence_insights,0032_assistant_bank_summary,0033_workforce_hr,0034_payroll,0035_crm,0036_workforce_access_check,0037_studio_branches,0038_studio_finance,0039_catalog,0040_assistant_finance,0041_studio_advanced,0042_banking,0043_inventory,0044_pos,0045_platform_stabilization)"; check "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')" "applying 0016_billing_hardening applying 0017_plan_features applying 0018_team applying 0019_crm applying 0020_workforce applying 0021_workforce_kiosk applying 0022_workforce_rules applying 0023_ledger applying 0024_payables applying 0025_receivables applying 0026_bank_reconciliation applying 0027_statements_budgets applying 0028_document_studio applying 0029_assistant applying 0030_intelligence_core applying 0031_intelligence_insights applying 0032_assistant_bank_summary applying 0033_workforce_hr applying 0034_payroll applying 0035_crm applying 0036_workforce_access_check applying 0037_studio_branches applying 0038_studio_finance applying 0039_catalog applying 0040_assistant_finance applying 0041_studio_advanced applying 0042_banking applying 0043_inventory applying 0044_pos applying 0045_platform_stabilization " "migrate with APPROVED_DRAFTS=0016…0019: applies them"
 o="$(mig "$MURL" DRY_RUN=1 EXPECT_NONE=1 STATUS=1)"; check "$(grep -c '✓' <<<"$o")/$(grep -c 'No pending migrations' <<<"$o")/$(grep -c '^Held' <<<"$o")" "43/1/1" "migrate confirm: 43 recorded, nothing pending; only the promoted 0046–0053 held (not approved)"
 # The migration committed but its record was lost (e.g. the connection dropped
@@ -1696,6 +1696,60 @@ fingerprint l64r "$WORK/fp53_after.txt"
 if diff -u "$WORK/fp53_before.txt" "$WORK/fp53_after.txt" > "$WORK/fp53.diff"; then check ok ok "after the 0053 rollback the catalog is identical to 0045"
 else head -20 "$WORK/fp53.diff"; check different ok "after the 0053 rollback the catalog is identical to 0045"; fi
 psqlq -d l64r -f "$DRAFTS/$P53.sql" >/dev/null && check ok ok "0053 applies again after its rollback"
+
+echo "== Scenario 65: Preview AI spend guard — 0054 (LOCAL DRAFT, STAGING ONLY)"
+P54=0054_ai_spend_guard
+check "$(grep -cx "  0054_[a-z0-9_]*" "$HERE/../../../scripts/staging/apply-migrations.sh")/$(bash -c 'source "$1/scripts/production/lib.sh"; prod_order' _ "$HERE/../../.." | grep -c "^0054")/$(ls "$MIG" | grep -c '^0054')/$(ls "$RBK" | grep -c '^0054_rollback')" 1/0/1/1 "0054 is in the Staging order once (gated), NEVER in the Production order, in supabase/migrations with its rollback"
+mark() { psqlq -d "$1" -c "create schema if not exists ba_meta; create table if not exists ba_meta.environment (name text primary key check (name = 'staging')); insert into ba_meta.environment values ('staging') on conflict do nothing" >/dev/null; }
+# without the Staging marker (a Production-like database): refused, nothing created
+l61 l65p
+if psqlq -d l65p -f "$DRAFTS/$P54.sql" >"$WORK/l65p.out" 2>&1; then check applied refused "0054 refuses a database without the Staging marker"; else check "$(grep -c 'BA0054: Staging only' "$WORK/l65p.out")" 1 "0054 refuses a database without the Staging marker"; fi
+check "$(psqlq -d l65p -tA -c "select to_regclass('ba_private.ai_spend_state') is null and to_regprocedure('public.ai_spend_reserve(uuid,uuid,uuid,text,bigint)') is null")" t "after the refusal nothing of 0054 exists"
+# on 0001–0045 + marker
+l61 l65a; mark l65a; fingerprint l65a "$WORK/fp54_before.txt"; va54=$(verify l65a)
+psqlq -d l65a -f "$DRAFTS/$P54.sql" >/dev/null && psqlq -d l65a -f "$DRAFTS/$P54.sql" >/dev/null && check ok ok "0054 applies and re-applies cleanly on 0001–0045 + Staging marker"
+check "$(verify l65a)" "$va54" "verify_after_migrations unchanged by 0054"
+run_suite l65a "$HERE/138_ai_spend_guard.test.sql" 'ALL AI SPEND GUARD TESTS PASSED' "US\$4.50 cap (cannot be raised), approved models, reserve/settle/release, expiry, unsafe stop, service role only"
+# concurrency: 40 sessions at once, each reserving US$0.30 of Opus → exactly 15 fit in US$4.50
+l61 l65k; mark l65k; psqlq -d l65k -f "$DRAFTS/$P54.sql" >/dev/null
+psqlq -d l65k -c "select ba_private.ai_spend_allow_models(array['claude-opus-5-5'])" >/dev/null
+for i in $(seq 1 40); do
+  ( psqlq -d l65k -tA -c "set role service_role; select allowed from public.ai_spend_reserve(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'claude-opus-5-5', 300000000)" > "$WORK/l65k.$i" 2>&1 ) &
+done; wait
+check "$(cat "$WORK"/l65k.* | grep -c '^t$')/$(cat "$WORK"/l65k.* | grep -c '^f$')" 15/25 "40 concurrent reservations of US\$0.30: exactly 15 accepted, 25 refused"
+check "$(psqlq -d l65k -tA -c "select concat_ws(',', spent_nanos, reserved_nanos, remaining_nanos, calls) from public.ai_spend_status()")" 0,4500000000,0,40 "never above the cap: US\$4.50 reserved, nothing left, every attempt logged"
+# the rollback refuses while there is recorded spend; a clean rollback restores the 0045 catalog exactly
+if psqlq -d l65k -f "$RBK/0054_rollback.sql" >"$WORK/l65k.out" 2>&1; then check ran refused "0054 rollback refuses while spend is recorded"; else check refused refused "0054 rollback refuses while spend is recorded"; fi
+l61 l65r; mark l65r; psqlq -d l65r -f "$DRAFTS/$P54.sql" >/dev/null
+if psqlq -d l65r -f "$RBK/0054_rollback.sql" >"$WORK/l65r.out" 2>&1; then check ok ok "0054 rollback runs"; else head -3 "$WORK/l65r.out"; check failed ok "0054 rollback runs"; fi
+fingerprint l65r "$WORK/fp54_after.txt"
+if diff -u "$WORK/fp54_before.txt" "$WORK/fp54_after.txt" > "$WORK/fp54.diff"; then check ok ok "after the 0054 rollback the catalog is identical to 0045 + marker"
+else head -20 "$WORK/fp54.diff"; check different ok "after the 0054 rollback the catalog is identical to 0045 + marker"; fi
+psqlq -d l65r -f "$DRAFTS/$P54.sql" >/dev/null && check ok ok "0054 applies again after its rollback"
+# its place in the Staging order: FIRST after 0045; then 0053, 0046 … 0052 apply on top of it unchanged
+l61 l65c; mark l65c; psqlq -d l65c -f "$DRAFTS/$P54.sql" >/dev/null
+ph3=ok; for d in 0053_definer_helper_scope "${CHAIN[@]}" 0052_mfa; do psqlq -d l65c -f "$DRAFTS/$d.sql" >/dev/null || { ph3="failed at $d"; break; }; done
+check "$ph3" ok "0053, 0046 … 0052 apply on top of 0054 (the Staging order: 0054 first)"
+run_suite l65c "$HERE/138_ai_spend_guard.test.sql" 'ALL AI SPEND GUARD TESTS PASSED' "with 0054 + 0053 + 0046–0052: 138 suite"
+run_suite l65c "$HERE/137_helper_scope.test.sql" 'ALL HELPER SCOPE TESTS PASSED' "with 0054 + 0053 + 0046–0052: 137 suite (0053 unaffected by 0054)"
+run_suite l65c "$HERE/136_mfa.test.sql" 'ALL MFA TESTS PASSED' "with 0054 + 0053 + 0046–0052: 136_mfa suite (0052 unaffected by 0054)"
+check "$(psqlq -d l65c -tA -c "select count(*) from pg_policies where schemaname = 'ba_private' and tablename like 'ai_spend_%'")" 0 "0052's MFA policy does not touch the guard's tables (ba_private)"
+# here the suites left spend recorded: the rollback refuses (it would reset the accumulated spend)
+if psqlq -d l65c -f "$RBK/0054_rollback.sql" >/dev/null 2>&1; then check ran refused "with spend recorded under phase 3, the 0054 rollback refuses"; else check refused refused "with spend recorded under phase 3, the 0054 rollback refuses"; fi
+# 0054 has no dependents: with nothing recorded it is rolled back alone under the whole phase 3, phase 3 intact
+l61 l65e; mark l65e; psqlq -d l65e -f "$DRAFTS/$P54.sql" >/dev/null
+for d in 0053_definer_helper_scope "${CHAIN[@]}" 0052_mfa; do psqlq -d l65e -f "$DRAFTS/$d.sql" >/dev/null; done
+if psqlq -d l65e -f "$RBK/0054_rollback.sql" >"$WORK/l65e.out" 2>&1; then check ok ok "0054 rollback alone runs with 0053, 0046–0052 applied"; else head -3 "$WORK/l65e.out"; check failed ok "0054 rollback alone runs with 0053, 0046–0052 applied"; fi
+check "$(psqlq -d l65e -tA -c "select to_regclass('ba_private.ai_spend_calls') is null and to_regclass('public.assistant_action_kinds') is not null and to_regclass('public.scheduler_runs') is not null and exists (select 1 from pg_proc where proname = 'mfa_session_status')")" t "after it: guard gone, phase-3 objects intact"
+run_suite l65e "$HERE/137_helper_scope.test.sql" 'ALL HELPER SCOPE TESTS PASSED' "after removing 0054 alone: 137 suite still passes"
+# the reverse of the Staging order: phase 3 rolled back, then 0054 → the 0045 + marker catalog
+l61 l65d; mark l65d; psqlq -d l65d -f "$DRAFTS/$P54.sql" >/dev/null
+for d in 0053_definer_helper_scope "${CHAIN[@]}" 0052_mfa; do psqlq -d l65d -f "$DRAFTS/$d.sql" >/dev/null; done
+rbs=ok; for n in 0052 0051 0050 0049 0048 0047 0046 0053 0054; do psqlq -d l65d -f "$RBK/${n}_rollback.sql" >/dev/null 2>&1 || { rbs="failed at $n"; break; }; done
+check "$rbs" ok "rollbacks in the reverse Staging order 0052 → … → 0046 → 0053 → 0054 all run"
+fingerprint l65d "$WORK/fp54_rev.txt"
+if diff -u "$WORK/fp54_before.txt" "$WORK/fp54_rev.txt" > "$WORK/fp54r.diff"; then check ok ok "after the full reverse rollback the catalog is identical to 0045 + marker"
+else head -20 "$WORK/fp54r.diff"; check different ok "after the full reverse rollback the catalog is identical to 0045 + marker"; fi
 
 echo "== Scenario 9: a busy table makes 0005 fail fast (lock_timeout) with zero changes"
 base s9

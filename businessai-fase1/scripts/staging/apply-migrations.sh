@@ -113,7 +113,14 @@ ORDER=(
 # exist when it runs, so every table-creating migration goes before it). Rollback: the exact reverse.
 # Production reads only the ORDER=( … ) block above (ending at 0045) and adds these as its own phase 3,
 # gated by PHASE3_APPROVED. Staging tooling reads both blocks (ORDER, then STAGING_ONLY).
+# 0054_ai_spend_guard goes FIRST (owner's decision, 2026-12-11: the AI spend guard is activated and tested in Staging
+# before phase 3). It is STAGING ONLY — never in Production's plan (not in PHASE3; the migration itself refuses a
+# database without the ba_meta.environment 'staging' marker). It depends only on 0001–0045 + the marker, creates
+# only ba_private.ai_spend_* tables and public.ai_spend_* functions (service_role only), and nothing of 0046–0053
+# depends on it; 0052's MFA policy covers public tables only, so it is unaffected. After 0054 come the eight
+# migrations of phase 3 in Production's order (a test keeps STAGING_ONLY minus 0054 equal to PHASE3).
 STAGING_ONLY=(
+  0054_ai_spend_guard
   0053_definer_helper_scope
   0046_assistant_action_kinds
   0047_assistant_writes

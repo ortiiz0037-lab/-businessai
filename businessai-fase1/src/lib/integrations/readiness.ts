@@ -46,9 +46,9 @@ export function integrationReadiness(env: Env = process.env): Integration[] {
 
   const ai = readAssistantConfig(env)
   out.push({ id: 'anthropic', area: 'assistant', docs: 'docs/ASSISTANT.md',
-    state: ai.configured ? (ai.testDouble ? 'test_double' : 'configured') : ai.reason === 'disabled' ? 'disabled' : ai.reason === 'missing_key' || ai.reason === 'missing_server_key' ? 'missing' : 'invalid',
+    state: ai.configured ? (ai.testDouble ? 'test_double' : 'configured') : ai.reason === 'disabled' ? 'disabled' : ai.reason === 'missing_key' || ai.reason === 'missing_server_key' || ai.reason === 'spend_guard_unavailable' ? 'missing' : 'invalid',
     needs: ai.configured ? [] : ai.reason === 'missing_key' ? ['ANTHROPIC_API_KEY', ...missing(env, ['ASSISTANT_SERVER_KEYS'])] : ai.reason === 'missing_server_key' ? ['ASSISTANT_SERVER_KEYS']
-      : ai.reason === 'invalid_model' ? ['ASSISTANT_MODEL'] : ai.reason === 'invalid_base_url' ? ['ANTHROPIC_BASE_URL'] : [],
+      : ai.reason === 'invalid_model' ? ['ASSISTANT_MODEL'] : ai.reason === 'invalid_base_url' ? ['ANTHROPIC_BASE_URL'] : ai.reason === 'spend_guard_unavailable' ? missing(env, ['NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) : [],
     unlocks: ['El asistente central (lecturas, propuestas y voz)', 'The central assistant (reads, proposals and voice)'],
     without: ['El asistente se muestra como no disponible; el resto de la app funciona', 'The assistant shows as unavailable; the rest of the app works'] })
 
