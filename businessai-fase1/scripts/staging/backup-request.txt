@@ -12,3 +12,4 @@
 2026-11-17 encrypted backup after 0044 expect_applied=42
 2026-11-18 encrypted backup after 0045 expect_applied=43
 2026-12-08 encrypted backup before 0046 expect_applied=43
+2026-12-11 encrypted backup before 0054 expect_applied=43
