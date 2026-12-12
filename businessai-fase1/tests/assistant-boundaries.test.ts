@@ -27,7 +27,7 @@ describe('assistant boundaries', () => {
     }
     // the guard's store calls nothing but the guard's functions
     const g = readFileSync('src/lib/intelligence/spend-guard.ts', 'utf8')
-    expect([...g.matchAll(/rpc\('([a-z_]+)'/g)].map((m) => m[1])).toEqual(['ai_spend_reserve', 'ai_spend_settle'])
+    expect([...g.matchAll(/rpc\('([a-z_]+)'/g)].map((m) => m[1])).toEqual(['ai_spend_status', 'ai_spend_reserve', 'ai_spend_settle'])   // status: the admission, read before any provider contact
   })
   it('secrets are read only on the server, never through NEXT_PUBLIC_ variables', () => {
     for (const f of assistantCode) {

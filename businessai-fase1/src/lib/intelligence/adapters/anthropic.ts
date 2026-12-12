@@ -6,7 +6,7 @@
  * provider + model), as the API requires for reasoning blocks.
  */
 import Anthropic from '@anthropic-ai/sdk'
-import { spendGuardApplies, takeTicket } from '@/lib/intelligence/spend-guard'
+import { spendGuardApplies, takePermit, takeTicket } from '@/lib/intelligence/spend-guard'
 import { ProviderError, type CallOptions, type LlmProvider, type Message, type ModelRequest, type ModelResponse, type Part, type StopReason } from '@/lib/intelligence/types'
 
 export const ANTHROPIC = 'anthropic'
@@ -77,7 +77,8 @@ function requestParams(req: ModelRequest) {
 /**
  * The ONLY place of the app that creates an Anthropic client. With `spendGuard: 'required'` (the Preview,
  * src/lib/intelligence/spend-guard.ts) it refuses to send a request that does not carry a reservation ticket of
- * the spend guard: no code path can call the provider around the guard. The environment decides too: in the
+ * the spend guard, and to count tokens without a count permit (issued only once the database admitted the model):
+ * no code path can reach the provider around the guard, not even count_tokens. The environment decides too: in the
  * Preview (spendGuardApplies) a real client is always guarded, whatever the caller passes; only the loopback
  * test double (testDouble) is exempt. Tickets are one-time and issued only by the guard module (takeTicket).
  */
@@ -87,7 +88,8 @@ export function anthropicProvider(cfg: { apiKey: string; baseURL?: string; testD
   return {
     id: ANTHROPIC,
     testDouble: cfg.testDouble,
-    async countInputTokens(req: ModelRequest, opts: CallOptions): Promise<number> {
+    async countInputTokens(req: ModelRequest, opts: CallOptions & { guardPermit?: string }): Promise<number> {
+      if (guarded && !takePermit(opts.guardPermit)) throw new ProviderError('spend_guard', null)
       try {
         const r = await client.messages.countTokens(requestParams(req) as Anthropic.MessageCountTokensParams, { signal: opts.signal, timeout: Math.min(opts.timeoutMs, 15000), maxRetries: 1 })
         return r.input_tokens

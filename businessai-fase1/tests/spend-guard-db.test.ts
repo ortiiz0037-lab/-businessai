@@ -42,6 +42,7 @@ describe.skipIf(!DB)('spend guard against the database (0054), several instances
   let pgrst: ChildProcess | null = null
   let api: http.Server, apiUrl = ''
   let messages = 0
+  let counts = 0   // count_tokens requests (the free endpoint): must stay 0 for a model that is not approved
 
   const startPgrst = async () => {
     writeFileSync(join(work, 'p.conf'), [`db-uri = "postgres://authenticator@/${DB}?host=${process.env.PG_SOCKET}&port=${process.env.PG_PORT ?? 5432}"`, 'db-schemas = "public"', 'db-anon-role = "anon"',
@@ -72,7 +73,7 @@ describe.skipIf(!DB)('spend guard against the database (0054), several instances
       rq.on('data', (d) => { raw += d })
       rq.on('end', () => {
         const body = JSON.parse(raw)
-        if (rq.url === '/v1/messages/count_tokens') { rs.writeHead(200, { 'content-type': 'application/json' }); return rs.end('{"input_tokens":1000}') }
+        if (rq.url === '/v1/messages/count_tokens') { counts++; rs.writeHead(200, { 'content-type': 'application/json' }); return rs.end('{"input_tokens":1000}') }
         messages++
         rs.writeHead(200, { 'content-type': 'text/event-stream' })
         const ev = (n: string, d: unknown) => rs.write(`event: ${n}\ndata: ${JSON.stringify(d)}\n\n`)
@@ -132,10 +133,13 @@ describe.skipIf(!DB)('spend guard against the database (0054), several instances
   it('a model that is not approved is refused and logged; the remaining budget is still usable by an approved one', async () => {
     const { store } = instance()
     const raw = () => anthropicProvider({ apiKey: KEY, baseURL: apiUrl, testDouble: false, spendGuard: 'required' })
-    const before = messages
+    const before = messages, countsBefore = counts, callsBefore = (await status()).calls
     await expect(guardedProvider(raw(), store, { companyId: randomUUID(), userId: randomUUID(), turnId: randomUUID() }).complete(req(SONNET), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
+    // decided by the database before any contact with the provider: not even the free token count was requested
+    expect([messages, counts]).toEqual([before, countsBefore])
+    expect((await status()).calls).toBe(callsBefore + 1)   // the refusal is logged
     await guardedProvider(raw(), store, { companyId: randomUUID(), userId: randomUUID(), turnId: randomUUID() }).complete(req(HAIKU), opts())
-    expect(messages).toBe(before + 1)
+    expect([messages, counts]).toEqual([before + 1, countsBefore + 1])
   }, 30000)
 
   it('spending and the log survive a restart of the API layer (state lives in the database)', async () => {

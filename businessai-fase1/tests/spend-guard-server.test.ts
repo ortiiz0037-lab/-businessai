@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { anthropicProvider } from '@/lib/intelligence/adapters/anthropic'
-import { GUARD_MAX_INPUT, SpendGuardError, guardedProvider, inputBound, spendGuardApplies, spendGuardRequired, takeTicket, worstCaseNanos, type Reservation, type Settlement, type SpendScope, type SpendStore } from '@/lib/intelligence/spend-guard'
+import { GUARD_MAX_INPUT, SpendGuardError, guardedProvider, inputBound, spendGuardApplies, spendGuardRequired, takePermit, takeTicket, worstCaseNanos, type GuardState, type Reservation, type Settlement, type SpendScope, type SpendStore } from '@/lib/intelligence/spend-guard'
 import { findModel } from '@/lib/intelligence/registry'
 import { callCostNanos } from '@/lib/intelligence/cost'
 import { ProviderError, type ModelRequest } from '@/lib/intelligence/types'
@@ -18,7 +18,7 @@ import { readAssistantConfig } from '@/lib/assistant/config'
 const CAP = 4_500_000_000n
 const KEY = 'fake-local-key'
 
-/** In-memory store with the semantics of public.ai_spend_reserve / ai_spend_settle (0054). */
+/** In-memory store with the semantics of public.ai_spend_status / ai_spend_reserve / ai_spend_settle (0054). */
 function memoryStore(allowed: string[], cap = CAP) {
   type Row = { id: string; scope: SpendScope; model: string; reserved: bigint; cost: bigint | null; status: string; outcome: string | null; served: string | null; usage: Settlement['usage']; requestId: string | null }
   const rows: Row[] = []
@@ -26,8 +26,9 @@ function memoryStore(allowed: string[], cap = CAP) {
   let lock: Promise<void> = Promise.resolve()
   const locked = <T>(f: () => T | Promise<T>) => { const p = lock.then(f); lock = p.then(() => undefined, () => undefined); return p }
   const totals = () => rows.reduce((a, r) => ({ spent: a.spent + (['settled', 'released', 'unsafe', 'expired'].includes(r.status) ? (r.cost ?? 0n) : 0n), held: a.held + (r.status === 'reserved' ? r.reserved : 0n) }), { spent: 0n, held: 0n })
-  const store: SpendStore & { rows: Row[]; stopped: () => string | null; totals: typeof totals } = {
-    rows, stopped: () => stopped, totals,
+  const store: SpendStore & { rows: Row[]; stopped: () => string | null; totals: typeof totals; allowed: string[]; stops: (why: string) => void } = {
+    rows, stopped: () => stopped, totals, allowed, stops: (why) => { stopped = why },
+    state: () => locked((): GuardState => { const t = totals(); return { allowedModels: [...allowed], stopped: stopped !== null, remainingNanos: cap - t.spent - t.held } }),
     reserve: (scope, model, nanos) => locked((): Reservation => {
       const id = `call-${rows.length + 1}`
       const t = totals()
@@ -179,7 +180,7 @@ describe('every real call goes through the guard', () => {
     const store = memoryStore([HAIKU])
     await expect(guardedProvider(raw(), store, scope).complete(req(OPUS), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
     await expect(guardedProvider(raw(), store, scope).complete(req('claude-imaginary-9'), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
-    expect(messageCalls()).toBe(0)
+    expect(api.seen).toHaveLength(0)   // nothing at all reached the provider: not even count_tokens
     expect(store.rows.map((r) => [r.model, r.status, r.outcome])).toEqual([[OPUS, 'refused', 'model_not_allowed']])
   })
 
@@ -237,8 +238,11 @@ describe('every real call goes through the guard', () => {
   })
 
   it('the store unavailable: no call is sent', async () => {
-    const broken: SpendStore = { reserve: async () => { throw new Error('db down') }, settle: async () => 'settled' }
+    const broken: SpendStore = { state: async () => { throw new Error('db down') }, reserve: async () => { throw new Error('db down') }, settle: async () => 'settled' }
     await expect(guardedProvider(raw(), broken, scope).complete(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
+    expect(api.seen).toHaveLength(0)   // not even the token count
+    const half: SpendStore = { state: async () => ({ allowedModels: [HAIKU], stopped: false, remainingNanos: CAP }), reserve: async () => { throw new Error('db down') }, settle: async () => 'settled' }
+    await expect(guardedProvider(raw(), half, scope).complete(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
     expect(messageCalls()).toBe(0)
   })
 
@@ -253,6 +257,84 @@ describe('every real call goes through the guard', () => {
     expect(messageCalls()).toBe(ok)
     expect(store.totals().spent).toBeLessThanOrEqual(1_000_000_000n)
     expect(store.totals().held).toBe(0n)
+  })
+})
+
+describe('R4: nothing reaches Anthropic before the database admits the model (not even count_tokens)', () => {
+  it('with no model approved (the default) every model is refused locally: zero requests of any kind, refusal logged', async () => {
+    const store = memoryStore([])
+    for (const m of [HAIKU, SONNET, OPUS, FABLE]) await expect(guardedProvider(raw(), store, scope).complete(req(m), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
+    expect(api.seen).toEqual([])
+    expect(store.rows.map((r) => [r.model, r.status, r.outcome])).toEqual([HAIKU, SONNET, OPUS, FABLE].map((m) => [m, 'refused', 'model_not_allowed']))
+    expect(store.totals()).toEqual({ spent: 0n, held: 0n })
+  })
+
+  it('the admission is read before anything is sent; the token count comes only after it', async () => {
+    const store = memoryStore([SONNET])
+    const events: string[] = []
+    const spy: SpendStore = {
+      state: async () => { events.push(`state (requests so far: ${api.seen.length})`); return store.state() },
+      reserve: async (s, m, n) => { events.push(`reserve (requests so far: ${api.seen.length})`); return store.reserve(s, m, n) },
+      settle: async (c, s) => { events.push(`settle (requests so far: ${api.seen.length})`); return store.settle(c, s) },
+    }
+    await guardedProvider(raw(), spy, scope).complete(req(SONNET), opts())
+    expect(events).toEqual(['state (requests so far: 0)', 'reserve (requests so far: 1)', 'settle (requests so far: 2)'])
+    expect(api.seen.map((s) => s.path)).toEqual(['/v1/messages/count_tokens', '/v1/messages'])
+  })
+
+  it('a stopped guard or a budget below the smallest possible call: refused locally, zero requests, refusal logged', async () => {
+    const stopped = memoryStore([HAIKU])
+    stopped.stops('cost above reservation')
+    await expect(guardedProvider(raw(), stopped, scope).complete(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
+    expect(stopped.rows.map((r) => r.outcome)).toEqual(['stopped'])
+    const poor = memoryStore([OPUS], worstCaseNanos(findModel(OPUS)!, 0, 8000) - 1n)   // not even an empty prompt fits
+    await expect(guardedProvider(raw(), poor, scope).complete(req(OPUS), opts())).rejects.toMatchObject({ code: 'budget_exceeded' })
+    expect(poor.rows.map((r) => r.outcome)).toEqual(['budget_exceeded'])
+    expect(api.seen).toEqual([])
+  })
+
+  it('the adapter never counts tokens without a permit of the guard (none, forged, or replayed)', async () => {
+    await expect(raw().countInputTokens(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
+    await expect(raw().countInputTokens(req(HAIKU), { ...opts(), guardPermit: '00000000-0000-4000-8000-000000000000' })).rejects.toMatchObject({ code: 'spend_guard' })
+    expect(takePermit('anything')).toBe(false)
+    // a permit is consumed by its count and withdrawn after it: after a guarded call none is left to replay
+    await guardedProvider(raw(), memoryStore([HAIKU]), scope).complete(req(HAIKU), opts())
+    api.seen.length = 0
+    await expect(raw().countInputTokens(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
+    expect(api.seen).toEqual([])
+  })
+
+  it('in the Preview environment the adapter refuses to count without a permit even if the caller says off', async () => {
+    const prev = process.env.VERCEL_ENV
+    process.env.VERCEL_ENV = 'preview'
+    try {
+      const p = anthropicProvider({ apiKey: KEY, baseURL: api.url, testDouble: false, spendGuard: 'off' })
+      await expect(p.countInputTokens(req(HAIKU), opts())).rejects.toMatchObject({ code: 'spend_guard' })
+    } finally { if (prev === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = prev }
+    expect(api.seen).toEqual([])
+  })
+
+  it('races with the owner: approved in between → that reservation is released, this call is still not sent; revoked in between → refused by the reservation', async () => {
+    // the admission saw the model unapproved, the database approved it before the refusal was logged
+    const late = memoryStore([])
+    const lateSpy: SpendStore = { state: () => late.state(), reserve: (s, m, n) => { late.allowed.push(m); return late.reserve(s, m, n) }, settle: (c, s) => late.settle(c, s) }
+    await expect(guardedProvider(raw(), lateSpy, scope).complete(req(HAIKU), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
+    expect(late.rows.map((r) => [r.status, r.outcome, r.cost])).toEqual([['released', 'admission_refused', 0n]])
+    expect(api.seen).toEqual([])
+    // the admission saw it approved (the count may happen), the owner revoked it before the reservation: no message
+    const early = memoryStore([HAIKU])
+    const earlySpy: SpendStore = { state: async () => { const s = await early.state(); early.allowed.length = 0; return s }, reserve: (s, m, n) => early.reserve(s, m, n), settle: (c, s) => early.settle(c, s) }
+    await expect(guardedProvider(raw(), earlySpy, scope).complete(req(HAIKU), opts())).rejects.toMatchObject({ code: 'model_not_allowed' })
+    expect(messageCalls()).toBe(0)
+    expect(early.rows.map((r) => r.outcome)).toEqual(['model_not_allowed'])
+  })
+
+  it('the cap and the default stay: US$4.50 cap, nothing approved by any code (only the owner, in the database)', () => {
+    const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p) : /\.(ts|tsx|js|mjs)$/.test(n) ? [p] : [] })
+    for (const f of files('src')) expect(readFileSync(f, 'utf8'), f).not.toMatch(/ai_spend_allow_models|allowed_models\s*=|ai_spend_resume/)
+    const mig = readFileSync(join('supabase', 'migrations', '0054_ai_spend_guard.sql'), 'utf8')
+    expect(mig).toMatch(/cap_nanos bigint not null default 4500000000 check \(cap_nanos > 0 and cap_nanos <= 4500000000\)/)
+    expect(mig).toMatch(/allowed_models text\[\] not null default '\{\}'/)
   })
 })
 

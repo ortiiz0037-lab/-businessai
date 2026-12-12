@@ -4,8 +4,12 @@
  * In the Preview every real call to the Anthropic API goes through this guard (src/lib/assistant/service.ts
  * builds the provider with it; the adapter itself refuses to send a request without a reservation ticket when
  * the guard is required). For each call:
- *   1. the model must be registered (prices known) and APPROVED for the Preview (allowed_models in the database);
- *   2. the exact input size is counted (free count_tokens endpoint) and the WORST CASE is reserved before sending:
+ *   1. the model must be registered (prices known) and APPROVED for the Preview (allowed_models in the database),
+ *      the guard not stopped and the smallest possible worst case within the remaining budget. This ADMISSION is
+ *      decided by the database (public.ai_spend_status) BEFORE any contact with Anthropic: a refused request sends
+ *      nothing to the provider, not even the free token count; the refusal is logged through ai_spend_reserve;
+ *   2. the exact input size is counted (free count_tokens endpoint, only with a one-time permit issued by step 1 —
+ *      the adapter refuses to count without it) and the WORST CASE is reserved before sending:
  *      (input × 1.10 + 64) at the highest input rate of the model (uncached, cache write, long context) +
  *      max_tokens at the highest output rate;
  *   3. the reservation is made in the database (public.ai_spend_reserve, migration 0054): one locked row for every
@@ -19,6 +23,7 @@
  * Production is never affected: the guard is required only in the Preview (VERCEL_ENV=preview) or with
  * APP_ENV=staging outside Vercel Production; with APP_ENV=production on Vercel Production it is off.
  */
+import { randomUUID } from 'node:crypto'
 import { callCostNanos } from '@/lib/intelligence/cost'
 import { findModel, type ModelEntry } from '@/lib/intelligence/registry'
 import { ProviderError, type CallOptions, type LlmProvider, type ModelRequest, type ModelResponse, type Usage } from '@/lib/intelligence/types'
@@ -53,8 +58,11 @@ export function worstCaseNanos(model: ModelEntry, counted: number, maxOutput: nu
 
 export type SpendScope = { companyId: string; userId: string; turnId: string }
 export type Reservation = { callId: string; allowed: boolean; reason: string; remainingNanos: bigint }
+/** The guard's current state, read BEFORE any contact with the provider (approved models, stop, remaining budget). */
+export type GuardState = { allowedModels: string[]; stopped: boolean; remainingNanos: bigint }
 export type Settlement = { modelServed: string | null; costNanos: bigint; outcome: string; usage: Usage | null; requestId: string | null }
 export interface SpendStore {
+  state(): Promise<GuardState>
   reserve(scope: SpendScope, model: string, nanos: bigint): Promise<Reservation>
   settle(callId: string, s: Settlement): Promise<string>
 }
@@ -70,9 +78,21 @@ export function takeTicket(t: string | undefined): boolean {
   return true
 }
 
-/** A provider able to count a request's input tokens (free endpoint) and to carry the reservation ticket. */
+/**
+ * One-time COUNT permits, held only in this module: issued only after the database admitted the model (approved,
+ * guard not stopped, budget left). The adapter counts tokens only with one, so even the free count_tokens request
+ * never reaches Anthropic for a model that is not approved.
+ */
+const permits = new Set<string>()
+export function takePermit(p: string | undefined): boolean {
+  if (!p || !permits.has(p)) return false
+  permits.delete(p)
+  return true
+}
+
+/** A provider able to count a request's input tokens (free endpoint) and to carry the permit and the ticket. */
 export type CountingProvider = LlmProvider & {
-  countInputTokens(req: ModelRequest, opts: CallOptions): Promise<number>
+  countInputTokens(req: ModelRequest, opts: CallOptions & { guardPermit?: string }): Promise<number>
   complete(req: ModelRequest, opts: CallOptions & { guardTicket?: string }): Promise<ModelResponse>
 }
 
@@ -100,7 +120,26 @@ export function guardedProvider(inner: CountingProvider, store: SpendStore, scop
       if (!model) throw new SpendGuardError('model_not_allowed')
       const maxOutput = req.maxOutputTokens
       if (!Number.isInteger(maxOutput) || maxOutput < 1 || maxOutput > GUARD_MAX_OUTPUT) throw new SpendGuardError('too_large')
-      const counted = await inner.countInputTokens(req, opts)   // provider errors (auth…) propagate: nothing billed
+      // 1. admission, decided by the database BEFORE any contact with Anthropic (not even count_tokens)
+      const smallest = worstCaseNanos(model, 0, maxOutput)
+      let st: GuardState
+      try { st = await store.state() } catch { throw new SpendGuardError('unavailable') }
+      const refused = st.stopped ? 'stopped' : !st.allowedModels.includes(model.id) ? 'model_not_allowed' : st.remainingNanos < smallest ? 'budget_exceeded' : null
+      if (refused) {
+        // logged by the database's own decision (ai_spend_reserve records the refusal); if it admits the call after
+        // all (approved in between), that reservation is released at once and this call is still not sent
+        try {
+          const r = await store.reserve(scope, model.id, smallest)
+          if (r.allowed) await store.settle(r.callId, { modelServed: null, costNanos: 0n, outcome: 'admission_refused', usage: null, requestId: null })
+        } catch { log({ event: 'spend_guard_refusal_not_logged', model: model.id }) }
+        throw new SpendGuardError(refused)
+      }
+      // 2. the exact input size (free endpoint), only with a one-time permit of this admission
+      const permit = randomUUID()
+      permits.add(permit)
+      let counted: number
+      try { counted = await inner.countInputTokens(req, { ...opts, guardPermit: permit }) }   // provider errors (auth…) propagate: nothing billed
+      finally { permits.delete(permit) }
       if (!Number.isInteger(counted) || counted < 0 || counted > GUARD_MAX_INPUT) throw new SpendGuardError('too_large')
       const reserve = worstCaseNanos(model, counted, maxOutput)
       let r: Reservation
@@ -139,6 +178,13 @@ export function guardedProvider(inner: CountingProvider, store: SpendStore, scop
 export function supabaseSpendStore(rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string } | null }>): SpendStore {
   const n = (b: bigint) => { if (b > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('nanos'); return Number(b) }
   return {
+    async state() {
+      const { data, error } = await rpc('ai_spend_status', {})
+      if (error) throw new Error('state')
+      const row = (data as { allowed_models: string[] | null; stopped: boolean; remaining_nanos: number | string }[] | null)?.[0]
+      if (!row) throw new Error('state')
+      return { allowedModels: Array.isArray(row.allowed_models) ? row.allowed_models : [], stopped: row.stopped !== false, remainingNanos: BigInt(row.remaining_nanos ?? 0) }
+    },
     async reserve(scope, model, nanos) {
       const { data, error } = await rpc('ai_spend_reserve', { p_company: scope.companyId, p_user: scope.userId, p_turn: scope.turnId, p_model: model, p_reserve_nanos: n(nanos) })
       if (error) throw new Error('reserve')

@@ -96,10 +96,12 @@ try {
   check(sql('select string_agg(distinct model_requested, \',\') from ba_private.ai_spend_calls') === 'claude-opus-5-5', 'B: (this question is routed to Opus)')
   sql("update ba_private.ai_spend_state set allowed_models = '{claude-haiku-5-5}'")
   const sentBefore = double.log.filter((x) => 'max_tokens' in (x.body ?? {})).length
+  const countsBefore = double.counts.length
   const r2 = await ask(page, '¿Cuánto me deben los clientes?')
   const shown2 = r2.final?.messages?.at(-1)?.content ?? JSON.stringify(r2.error)
   check(/no está aprobado/.test(shown2), 'B: a model that is not approved: clear message, the turn ends', shown2.slice(0, 160))
   check(double.log.filter((x) => 'max_tokens' in (x.body ?? {})).length === sentBefore, 'B: a model that is not approved: no message was sent to the provider')
+  check(double.counts.length === countsBefore, 'B: a model that is not approved: not even the free token count reached the provider (decided by the database first)', `${double.counts.length - countsBefore} counts`)
   check(/refused\|model_not_allowed\|claude-/.test(ledger()), 'B: the refusal is logged (model_not_allowed)')
 
   // the budget exhausted: spending recorded up to just below the cap → the next call does not fit → refused, nothing sent

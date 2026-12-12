@@ -3,8 +3,11 @@
 ## Control de gasto de IA de la Preview (borrador 0054, exclusivo de Staging; prevalece sobre el texto de abajo)
 
 En la Preview (`VERCEL_ENV=preview`, o `APP_ENV=staging` fuera de Vercel Production) **toda** llamada real a Anthropic
-pasa por `src/lib/intelligence/spend-guard.ts`: modelo registrado y aprobado, conteo exacto de la entrada
-(`count_tokens`, gratuito), **reserva del peor caso** en la base de datos (`public.ai_spend_reserve`, fila bloqueada:
+pasa por `src/lib/intelligence/spend-guard.ts`: **admisión decidida por la base de datos antes de cualquier
+contacto con Anthropic** (`public.ai_spend_status`: modelo registrado y aprobado, controlador no detenido y presupuesto
+para la llamada más pequeña posible; si no, se rechaza en el servidor sin enviar nada, ni siquiera el conteo de tokens,
+y el rechazo queda registrado), conteo exacto de la entrada (`count_tokens`, gratuito, solo con un permiso de un solo
+uso emitido por esa admisión: el adaptador no cuenta sin él), **reserva del peor caso** en la base de datos (`public.ai_spend_reserve`, fila bloqueada:
 todas las instancias comparten el tope **US$4.50**, que un `CHECK` impide subir), envío con un ticket de un solo uso
 (el adaptador rechaza cualquier envío sin él) y liquidación del coste real (`public.ai_spend_settle`). Rechazos
 (presupuesto, modelo no aprobado, controlador detenido o no disponible) ⇒ no se envía nada y el usuario ve un mensaje
