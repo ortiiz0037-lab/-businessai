@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { desiredVariables, pickLatestPreview, planChanges, redeployBody } from '../scripts/staging/vercel-env.mjs'
@@ -795,29 +795,109 @@ describe('verify-0036.sh: strict staging project and explicit fingerprint failur
 describe('staging-backup.yml: read-only, pinned, encrypted-only artifact', () => {
   const yml = readFileSync(new URL('../../.github/workflows/staging-backup.yml', import.meta.url), 'utf8')
   const sh = readFileSync(new URL('../scripts/staging/backup.sh', import.meta.url), 'utf8')
-  it('starts only from a change to the request file, only in this repository', () => {
-    expect(yml).toMatch(/on:\n  push:\n    paths: \['businessai-fase1\/scripts\/staging\/backup-request\.txt'\]\n/)
-    expect(yml).not.toMatch(/pull_request|workflow_dispatch|schedule/)
-    expect(yml).toContain("if: github.repository == 'ortiiz0037-lab/-businessai'")
+  const ifExpr = /\n    if: >-\n((?:      .+\n)+)/.exec(yml)![1].replace(/\s+/g, ' ').trim()
+  type Ev = { label: string; sender?: string; head?: string; state?: string; repo?: string }
+  /** Evaluates the job condition for a `labeled` event (GitHub expression → JS, literal values only). */
+  const starts = ({ label, sender = 'ortiiz0037-lab', head = 'ortiiz0037-lab/-businessai', state = 'open', repo = 'ortiiz0037-lab/-businessai' }: Ev) => {
+    const js = ifExpr
+      .replace(/github\.event\.label\.name/g, JSON.stringify(label))
+      .replace(/github\.event\.sender\.login/g, JSON.stringify(sender))
+      .replace(/github\.repository_owner/g, JSON.stringify('ortiiz0037-lab'))
+      .replace(/github\.event\.pull_request\.head\.repo\.full_name/g, JSON.stringify(head))
+      .replace(/github\.event\.pull_request\.state/g, JSON.stringify(state))
+      .replace(/github\.repository/g, JSON.stringify(repo))
+    expect(js, 'only literals and operators left').not.toMatch(/github\.|secrets\.|vars\.|inputs\./)
+    return new Function(`return (${js.replace(/'/g, '"')})`)() as boolean
+  }
+  const guard = yml.slice(yml.indexOf('- name: "Guard: exact label'), yml.indexOf('- uses: actions/checkout@v4'))
+  /** Runs the first guard step exactly as written in the workflow, with a fake GITHUB_ENV. */
+  const runGuard = (env: Record<string, string>) => {
+    const script = /run: \|\n((?:          .*\n)+)/.exec(guard)![1].replace(/^ {10}/gm, '')
+    const dir = mkdtempSync(join(tmpdir(), 'bk-guard-'))
+    const ghEnv = join(dir, 'env'); writeFileSync(ghEnv, '')
+    const r = spawnSync('bash', ['-e', '-c', script], {
+      encoding: 'utf8',
+      env: { NODE_ENV: 'test', PATH: process.env.PATH!, GITHUB_ENV: ghEnv, OWNER: 'ortiiz0037-lab', SENDER: 'ortiiz0037-lab',
+        HEAD_REPO: 'ortiiz0037-lab/-businessai', REPO: 'ortiiz0037-lab/-businessai', PR_STATE: 'open', ...env },
+    })
+    const result = { status: r.status, out: r.stdout + r.stderr, ghEnv: readFileSync(ghEnv, 'utf8') }
+    rmSync(dir, { recursive: true, force: true })
+    return result
+  }
+
+  it('starts only from a labeled pull request, never from a push, schedule or manual run', () => {
+    expect(yml).toMatch(/\non:\n  pull_request:\n    types: \[labeled\]\n\n/)
+    expect(yml).not.toMatch(/^\s+push:|workflow_dispatch|schedule:|pull_request_target|paths:/m)
+    expect(yml).toContain("github.repository == 'ortiiz0037-lab/-businessai'")
+  })
+  it('the job runs only for the exact labels staging:backup-44 … 52, from the owner, on an open same-repo PR', () => {
+    for (let n = 44; n <= 52; n++) expect(starts({ label: `staging:backup-${n}` }), `staging:backup-${n}`).toBe(true)
+    for (const label of ['staging:backup-43', 'staging:backup-53', 'staging:backup-4', 'staging:backup-044', 'staging:backup',
+      'staging:backup-44 ', 'Staging:backup-44', 'staging:backup-44x', 'staging:check', 'staging:run', 'staging:migrate-0053',
+      'production:backup-proof', 'staging:auth-templates-plan'])
+      expect(starts({ label }), JSON.stringify(label)).toBe(false)
+    expect(starts({ label: 'staging:backup-44', sender: 'someone-else' }), 'not the owner').toBe(false)
+    expect(starts({ label: 'staging:backup-44', sender: 'claude[bot]' }), 'a bot').toBe(false)
+    expect(starts({ label: 'staging:backup-44', head: 'attacker/-businessai' }), 'fork').toBe(false)
+    expect(starts({ label: 'staging:backup-44', state: 'closed' }), 'closed PR').toBe(false)
+    expect(starts({ label: 'staging:backup-44', repo: 'someone/fork' }), 'other repository').toBe(false)
+  })
+  it('the first step re-checks label, owner, repository and state from the event, and sets EXPECT_APPLIED from the label', () => {
+    expect(guard).toContain('LABEL: ${{ github.event.label.name }}')
+    expect(guard).toContain('working-directory: .')
+    expect(guard, 'event values only through env, never interpolated into the script').not.toMatch(/run: \|[\s\S]*\$\{\{/)
+    const ok = runGuard({ LABEL: 'staging:backup-44' })
+    expect(ok.status).toBe(0)
+    expect(ok.ghEnv).toBe('EXPECT_APPLIED=44\n')
+    expect(runGuard({ LABEL: 'staging:backup-52' }).ghEnv).toBe('EXPECT_APPLIED=52\n')
+    const refused: Record<string, string>[] = [{ LABEL: 'staging:backup-53' }, { LABEL: 'staging:backup-44; touch /tmp/x' }, { LABEL: 'staging:backup-44\nstaging:backup-45' },
+      { LABEL: 'staging:backup-44', SENDER: 'someone-else' }, { LABEL: 'staging:backup-44', HEAD_REPO: 'attacker/-businessai' },
+      { LABEL: 'staging:backup-44', PR_STATE: 'closed' }]
+    for (const env of refused) {
+      const r = runGuard(env)
+      expect(r.status, JSON.stringify(env)).not.toBe(0)
+      expect(r.ghEnv, JSON.stringify(env)).toBe('')
+    }
+  })
+  it('backup.sh refuses to run without EXPECT_APPLIED (no silent default), and the workflow never reads the request file', () => {
+    expect(sh).toContain('[[ "${EXPECT_APPLIED:-}" =~ ^[0-9]+$ ]] || { echo "ERROR: EXPECT_APPLIED (number of recorded migrations expected) is required"; exit 1; }')
+    expect(sh).not.toMatch(/EXPECT_APPLIED:-34|EXPECT_APPLIED=\$\{EXPECT_APPLIED:-/)
+    expect(yml).not.toContain('backup-request.txt\n')
+    expect(yml).not.toMatch(/tail -n 1 scripts\/staging\/backup-request\.txt/)
+    expect(yml).toContain('[[ "${EXPECT_APPLIED:-}" =~ ^(4[4-9]|5[0-2])$ ]] || { echo "ERROR: EXPECT_APPLIED not set by the label guard"; exit 1; }')
   })
   it('touches nothing but the staging database, read-only, with the pinned refs', () => {
     expect(yml).toContain('PINNED_STAGING_REF: wbfpvxptoujgvflljasc')
     expect(yml).toContain('PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm')
     expect(yml).not.toMatch(/STRIPE|VERCEL|SERVICE_ROLE|apply-migrations/)
     expect(yml.match(/secrets\.\w+/g)!.every((s) => ['secrets.STAGING_DB_URL', 'secrets.STAGING_BACKUP_PASSPHRASE'].includes(s))).toBe(true)
+    expect(guard, 'the label guard sees no secret').not.toMatch(/secrets\./)
     expect(sh).toContain('strict_staging_url "${STAGING_DB_URL:-}" "${EXPECT_STAGING_REF:-}" "${PRODUCTION_PROJECT_REF:-}" || exit 1')
     expect(sh).toContain("PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 \"$PG_BIN/pg_dump\"")
     expect(sh).toContain("ro() { PGOPTIONS='-c default_transaction_read_only=on'")
     expect(sh).toContain('ERROR: this database looks like PRODUCTION. Nothing was dumped.')
     expect(sh).not.toMatch(/echo[^\n]*\$STAGING_DB_URL/)
   })
-  it('keeps only the encrypted dump, and only when the key exists', () => {
+  it('keeps only encrypted files plus their checksums, and only when the key exists', () => {
     const upload = yml.slice(yml.indexOf('uses: actions/upload-artifact'), yml.indexOf('- name: Not retained'))
-    expect(yml).toMatch(/Keep the ENCRYPTED dump \(only when the key exists\)\n\s+if: env\.HAS_PASSPHRASE == 'true'/)
+    expect(yml).toMatch(/Keep the ENCRYPTED dump and details \(only when the key exists\)\n\s+if: env\.HAS_PASSPHRASE == 'true'/)
     expect(upload).toContain('*.dump.enc')
-    expect(upload).not.toMatch(/\*\.dump\n|\.dump$|toc\.txt|restore\.err/m)
-    expect(sh).toContain('rm -f "$dump"   # only the encrypted copy is kept')
+    expect(upload).toContain('details.tar.enc')
+    expect(upload).toContain('checksums.txt')
+    expect(upload).toContain('if-no-files-found: error')
+    expect(upload).toContain('retention-days: 30')
+    expect(upload).not.toMatch(/manifest\.txt|counts-live\.tsv|counts-restored|\*\.dump\n|\.dump$|toc\.txt|restore\.err|details\.tar\n/m)
+    expect(sh).toContain('rm -f "$dump" "$details" "$OUT_DIR/manifest.txt" "$OUT_DIR/counts-live.tsv"')
+    expect(sh).toContain('ok "$plain" 0 "no plaintext file left next to the encrypted ones"')
     expect(yml).toMatch(/Remove the plaintext working files\n\s+if: always\(\)/)
+  })
+  it('the public log never prints row counts, user or company numbers, or restore error texts', () => {
+    expect(sh).not.toMatch(/users \(auth\.users\)|companies: |rows: \$/)
+    expect(sh).not.toMatch(/grep 'ERROR' "\$OUT_DIR\/restore\.err" \| sed/)
+    expect(sh).not.toMatch(/diff "\$OUT_DIR\/counts-live\.tsv" "\$OUT_DIR\/counts-restored\.tsv" \| head/)
+    // every echo that mentions counts-live prints no number taken from it
+    for (const line of sh.split('\n').filter((l) => /echo/.test(l) && /counts-live/.test(l)))
+      expect(line).not.toMatch(/awk -F'\\t' '\{s\+=/)
   })
 })
 

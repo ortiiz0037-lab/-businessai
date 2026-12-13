@@ -4,15 +4,20 @@ name: Staging backup (read-only)
 # READ-ONLY on Staging (every session read-only; pg_dump takes ACCESS SHARE locks only). Never touches
 # Production, Stripe, Vercel, users or migrations.
 #
-# Started by a push that changes businessai-fase1/scripts/staging/backup-request.txt (one line per request).
+# Started ONLY when the repository OWNER adds the label `staging:backup-NN` to an open pull request of this
+# repository. NN is the number of migrations expected in ba_meta.applied_migrations: 44 … 52 (Staging after
+# 0001–0045 + 0054, then one more per step 0053, 0046 … 0052). Any other label, sender, fork or closed pull
+# request starts nothing. A push never starts it (every push to the branch deploys the Vercel Preview).
+# scripts/staging/backup-request.txt keeps the history of the earlier push-started requests; it starts nothing.
 #
-# This repository is PUBLIC: logs and artifacts are visible to anyone. The log shows only counts, sizes and
-# checksums. The dump is kept (as an artifact) ONLY encrypted, AES-256 with the repository secret
-# STAGING_BACKUP_PASSPHRASE; without that secret the run still dumps, restores and compares every table, but
-# keeps nothing. See businessai-fase1/docs/STAGING_STATUS.md §8 A.3.
+# This repository is PUBLIC: logs and artifacts are visible to anyone. The log shows only PASS/FAIL lines, the
+# migration count, sizes and checksums. The artifact holds ONLY files encrypted with AES-256 (repository secret
+# STAGING_BACKUP_PASSPHRASE) — the dump and details.tar.enc (manifest.txt + counts-live.tsv) — plus
+# checksums.txt (sha256 of those two encrypted files). Without the secret the run still dumps, restores and
+# compares every table, but keeps nothing. See businessai-fase1/docs/STAGING_STATUS.md §8 A.3.
 on:
-  push:
-    paths: ['businessai-fase1/scripts/staging/backup-request.txt']
+  pull_request:
+    types: [labeled]
 
 # Concurrency is on the job, not the workflow: every label starts all label workflows, and a
 # workflow-level group made a run whose job is skipped cancel the pending run that has work.
@@ -23,7 +28,16 @@ permissions:
 jobs:
   backup:
     concurrency: staging
-    if: github.repository == 'ortiiz0037-lab/-businessai'
+    # Exact labels only, added by the owner, on an open pull request whose head is this repository
+    # (a fork never receives secrets). The first step checks the same things again from the event.
+    if: >-
+      github.repository == 'ortiiz0037-lab/-businessai' &&
+      (github.event.label.name == 'staging:backup-44' || github.event.label.name == 'staging:backup-45' || github.event.label.name == 'staging:backup-46' ||
+       github.event.label.name == 'staging:backup-47' || github.event.label.name == 'staging:backup-48' || github.event.label.name == 'staging:backup-49' ||
+       github.event.label.name == 'staging:backup-50' || github.event.label.name == 'staging:backup-51' || github.event.label.name == 'staging:backup-52') &&
+      github.event.sender.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -36,6 +50,23 @@ jobs:
       PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm
       HAS_PASSPHRASE: ${{ secrets.STAGING_BACKUP_PASSPHRASE != '' }}
     steps:
+      - name: "Guard: exact label, owner only, same-repository open pull request"
+        env:
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+          OWNER: ${{ github.repository_owner }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PR_STATE: ${{ github.event.pull_request.state }}
+        working-directory: .
+        run: |
+          [[ "$LABEL" =~ ^staging:backup-(4[4-9]|5[0-2])$ ]] || { echo "ERROR: unexpected label (expected staging:backup-44 … staging:backup-52)"; exit 1; }
+          expect="${BASH_REMATCH[1]}"
+          [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start a backup"; exit 1; }
+          [ "$HEAD_REPO" = "$REPO" ] || { echo "ERROR: the pull request does not come from this repository"; exit 1; }
+          [ "$PR_STATE" = open ] || { echo "ERROR: the pull request is not open"; exit 1; }
+          echo "EXPECT_APPLIED=$expect" >> "$GITHUB_ENV"
+          echo "OK: label staging:backup-$expect by the owner; expected recorded migrations: $expect"
       - uses: actions/checkout@v4
       - name: "Guard: pinned staging project, never production"
         env:
@@ -70,27 +101,26 @@ jobs:
           STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
           BACKUP_PASSPHRASE: ${{ secrets.STAGING_BACKUP_PASSPHRASE }}
         run: |
-          # expected number of recorded migrations: "expect_applied=NN" on the last request line (default 34)
-          expect=$(tail -n 1 scripts/staging/backup-request.txt | grep -oE 'expect_applied=[0-9]+' | cut -d= -f2)
-          EXPECT_APPLIED="${expect:-34}" \
+          # EXPECT_APPLIED comes from the label (first guard); backup.sh stops if it is missing.
+          [[ "${EXPECT_APPLIED:-}" =~ ^(4[4-9]|5[0-2])$ ]] || { echo "ERROR: EXPECT_APPLIED not set by the label guard"; exit 1; }
           EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" PG_BIN="$PGB" OUT_DIR="$RUNNER_TEMP/backup" \
           RESTORE_PSQL="$PGB/psql -h /tmp/ba-bk-sock -p 5432 -U postgres" RESTORE_HOST=/tmp/ba-bk-sock RESTORE_PORT=5432 \
             bash scripts/staging/backup.sh
-      - name: Keep the ENCRYPTED dump (only when the key exists)
+      - name: Keep the ENCRYPTED dump and details (only when the key exists)
         if: env.HAS_PASSPHRASE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: staging-backup-encrypted
           path: |
             ${{ runner.temp }}/backup/*.dump.enc
-            ${{ runner.temp }}/backup/manifest.txt
-            ${{ runner.temp }}/backup/counts-live.tsv
+            ${{ runner.temp }}/backup/details.tar.enc
+            ${{ runner.temp }}/backup/checksums.txt
           if-no-files-found: error
           retention-days: 30
       - name: Not retained without the key
         if: env.HAS_PASSPHRASE != 'true'
         run: |
-          echo "NOT RETAINED: the dump was verified and discarded. Owner action: create the repository secret STAGING_BACKUP_PASSPHRASE, then request again."
+          echo "NOT RETAINED: the dump was verified and discarded. Owner action: create the repository secret STAGING_BACKUP_PASSPHRASE, then add the label again."
       - name: Remove the plaintext working files
         if: always()
         run: rm -rf "$RUNNER_TEMP/backup"

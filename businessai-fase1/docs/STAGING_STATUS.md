@@ -203,12 +203,21 @@ Nada de esto se ha ejecutado en Staging.
    `supabase db dump --db-url "<Staging>" -f schema.sql`, `--data-only -f data.sql`, `--role-only -f roles.sql`
    (`supabase/RUNBOOK.md` §1). La restauración de un volcado equivalente (`pg_dump -Fc` / `pg_restore`) se
    ensayó: catálogo y datos idénticos al estado 0036.
-   **Automatizado:** `.github/workflows/staging-backup.yml` (se inicia al cambiar
-   `scripts/staging/backup-request.txt`) ejecuta `scripts/staging/backup.sh` en solo lectura: guardas del
-   proyecto, recuento `ba_meta.applied_migrations` = 34, `pg_dump -Fc` de `public`, `ba_meta`, `ba_private`,
-   `auth` y `storage`, lectura del archivo, **restauración real** en un servidor desechable del runner con el
-   mismo número de filas en cada tabla, y cifrado AES-256. El repositorio es **público**: el volcado solo se
-   guarda cifrado (artefacto, 30 días) y solo si existe el secreto `STAGING_BACKUP_PASSPHRASE`.
+   **Automatizado:** `.github/workflows/staging-backup.yml` ejecuta `scripts/staging/backup.sh` en solo lectura:
+   guardas del proyecto, recuento `ba_meta.applied_migrations` = el esperado, `pg_dump -Fc` de `public`,
+   `ba_meta`, `ba_private`, `auth` y `storage`, lectura del archivo, **restauración real** en un servidor
+   desechable del runner con el mismo número de filas en cada tabla, y cifrado AES-256. El repositorio es
+   **público**: el volcado solo se guarda cifrado (artefacto, 30 días) y solo si existe el secreto
+   `STAGING_BACKUP_PASSPHRASE`.
+   **Desde 2026-12-13:** lo inicia **solo el propietario** con la etiqueta `staging:backup-NN` (NN = registros
+   esperados, 44 … 52) en un PR abierto de este repositorio; cualquier otra etiqueta, persona, fork o PR cerrado
+   no inicia nada, y un push tampoco (cada push despliega la Preview). `backup-request.txt` queda como histórico.
+   `manifest.txt` y `counts-live.tsv` viajan **solo cifrados** dentro de `details.tar.enc`; en claro solo queda
+   `checksums.txt` (sha256 de los dos archivos cifrados). El registro ya no muestra recuentos de filas, usuarios
+   ni empresas, ni el texto de los avisos de restauración. Verificar una copia: `sha256sum -c checksums.txt`;
+   descifrar `details.tar.enc` y el `.dump.enc` (`openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in … -out …`,
+   clave pedida de forma interactiva); comparar el sha256 del volcado con `manifest.txt`; `pg_restore --list`.
+   Las evidencias de abajo son de respaldos anteriores a este cambio (formato antiguo).
    **Evidencia (run 44167042736, 2026-11-17 20:14 UTC, commit `2d5e966`):** servidor PostgreSQL 17, guardas y
    marca `staging` OK, `ba_meta.applied_migrations` = **34** (última `0036_workforce_access_check`), 154 tablas,
    989 filas (6 usuarios, 3 empresas); `staging-0036-20261117T201423Z.dump` 1 626 699 bytes, sha256

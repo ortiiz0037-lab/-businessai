@@ -14,11 +14,18 @@ Cada paso necesita la autorización escrita del propietario. Production (`rugqcu
 > 0054 como primer paso y en la recuperación A como último rollback). Detalle: `docs/MIGRATIONS.md` (fila 0054) y
 > `docs/ASSISTANT.md` (control de gasto).
 
+> **Actualización 2026-12-13 — punto de partida real: 44 registros, y respaldos por etiqueta.** 0054 ya está aplicada
+> en Staging (run 49035002096; respaldo posterior run 49036167393). `staging:check` del 2026-12-13 (run 49081036996,
+> commit `0dfcd5e`) lo confirma: `No pending migrations.` y los 8 borradores retenidos en el orden de §1. Por eso los
+> números de este plan son: punto de partida **44**, respaldo previo `staging:backup-44`, registros **45 → 52** en los
+> pasos 0053 … 0052 y **52** al final. El respaldo ya no se pide con un push a `scripts/staging/backup-request.txt`
+> (cada push despliega la Preview): lo inicia **solo el propietario** con la etiqueta `staging:backup-NN` (§3).
+
 ## 0. Punto de partida
 
 | | Estado |
 |---|---|
-| Staging | 0001–0045 aplicadas (0045: Staging #48, run 44214925217). `ba_meta.applied_migrations` = **43** filas. Matriz `role_permissions` = **153**. |
+| Staging | 0001–0045 y **0054** aplicadas (0045: Staging #48, run 44214925217; 0054: run 49035002096). `ba_meta.applied_migrations` = **44** filas. Matriz `role_permissions` = **153**. |
 | Migraciones | `supabase/migrations/0046…0053` + `supabase/rollback/0046…0053_rollback.sql` (promovidas en E3, ver §2). Todas llevan `STAGING-GATE`: Staging no aplica ninguna sin su etiqueta; el plan de Production termina en 0045 (`PROD_LAST`). |
 | Ensayo local | `scripts/staging/rehearse-0046-0053.sh` (`npm run staging:rehearse:0046`) → **134 aprobadas, 0 fallidas** en el orden de §1 (2026-12-11, ver §6). |
 | Arnés SQL | `npm run test:db`: escenarios 62 (cadena 0046–0051 + rollbacks), 63 (0052) y 64 (0053). |
@@ -112,11 +119,12 @@ posterior antes de tiempo no aplica nada (por ejemplo `staging:migrate-0046` ant
 ## 3. Respaldo (antes del paso 1)
 
 1. Supabase → Database → Backups: anotar la hora de la última copia y si hay PITR.
-2. `staging-backup.yml` (cambiar `scripts/staging/backup-request.txt`): `backup.sh` en solo lectura. **Esperado:**
-   guardas OK, marca `staging`, `ba_meta.applied_migrations` = **43** (última `0045_platform_stabilization`),
-   restauración real en el runner con todas las tablas con el mismo número de filas, artefacto cifrado presente.
-   El número esperado se indica en la nueva línea de la solicitud: `… before 0046 expect_applied=43` (sin él, el
-   workflow espera 34 y falla). Después de cada paso, una línea con `expect_applied=44` … `51`.
+2. `staging-backup.yml`: etiqueta **`staging:backup-44`** en el PR, puesta **por el propietario** (cualquier otra
+   etiqueta, persona, fork o PR cerrado no inicia nada; un push tampoco). `backup.sh` en solo lectura. **Esperado:**
+   guardas OK, marca `staging`, `ba_meta.applied_migrations` = **44** (última `0054_ai_spend_guard`), restauración
+   real en el runner con todas las tablas con el mismo número de filas, y artefacto con **solo** archivos cifrados
+   (`*.dump.enc`, `details.tar.enc` con `manifest.txt` + `counts-live.tsv`) y `checksums.txt`. El número esperado
+   lo da la etiqueta (`backup.sh` se niega a correr sin él). Después de cada paso, `staging:backup-45` … `52`.
 3. Volcado lógico propio del propietario, fuera del repositorio y cifrado (`supabase/RUNBOOK.md` §1).
 
 ## 4. Ejecución, paso a paso
@@ -126,29 +134,34 @@ promoción: `Environment marker: staging` · `No pending migrations.` · `Held (
 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa` ·
 las 16 políticas de Storage · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.`
 `staging:check` **no** imprime el número de registros, la matriz `role_permissions` ni `verify_after_migrations`
-(eso lo hace el paso `1·verify`, solo en modo `migrate`). «No pending» sin `~ … changed` sí prueba que las 43
-migraciones de `ORDER` están registradas con el mismo SHA-256. El número exacto de registros (43) lo confirma el
-respaldo de §3 (`expect_applied=43`); la matriz (153), el primer `verify-step` (0053).
+(eso lo hace el paso `1·verify`, solo en modo `migrate`). «No pending» sin `~ … changed` sí prueba que las 44
+migraciones de `ORDER` hasta 0054 están registradas con el mismo SHA-256. El número exacto de registros (44) lo
+confirma el respaldo de §3 (`staging:backup-44`); la matriz (153), el primer `verify-step` (0053).
 
 **Resultado real (E1, 2026-12-08, Staging run #95, `47969482896`, commit 68183b1, antes de la promoción):**
 `Environment marker: staging` · `No pending migrations.` · sin `Held` ni `~ changed` · 16 políticas de Storage
 (incluidas las 3 de `Banking-evidence`) · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.` Preview aislada en
 Staging (variables propias, no compartidas con Production; `/login` 200); Auth: 27 usuarios confirmados. Stripe y
 Vercel: solo plan (nada escrito).
-Cualquier `~ <migración> changed since it was applied` o una migración ≤ 0045 en `Pending` = **parar**.
+**Resultado real (E1, 2026-12-13, Staging run #98, `49081036996`, commit `0dfcd5e`, con 0054 aplicada):**
+`Environment marker: staging` · `No pending migrations.` · `Held: 0053_definer_helper_scope 0046_assistant_action_kinds
+0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa`
+· 16 políticas de Storage · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.` Preview aislada en Staging (`/login`
+200); Auth: 27 usuarios confirmados. Stripe y Vercel: solo plan (nada escrito).
+Cualquier `~ <migración> changed since it was applied` o una migración ≤ 0045 (o 0054) en `Pending` = **parar**.
 
 **Cada paso** (etiqueta `staging:migrate-00NN`, nunca «Run workflow» manual):
 
 | Paso | Salida esperada del run | Registros | Comprobación adicional (verify-step) |
 |---|---|---|---|
-| 0053 | `OK: dry run lists exactly 0053_…` · `→ applying 0053_definer_helper_scope` · `up to date and verified` · `verify_0014a: OK` | 44 | `ba_private.helper_trusted`, `ba_private.inv_on_hand`; ninguna función auxiliar ejecutable por `anon` |
-| 0046 | ídem | 45 | tabla `assistant_action_kinds` |
-| 0047 | ídem | 46 | `document_emails`, `assistant_decide_strong` |
-| 0048 | ídem | 47 | `scheduler_runs`, `scheduler_run` |
-| 0049 | ídem | 48 | tipo `inventory_po_draft` en `assistant_action_kinds` |
-| 0050 | ídem | 49 | `scheduler_settings`, `scheduler_set_job`; ninguna empresa con tareas encendidas |
-| 0051 | ídem | 50 | `inventory_ledger_settings`, `inventory_ledger_status` |
-| 0052 | ídem | 51 | `mfa_session_status`; `ba_mfa_required` en cada tabla con `company_id` / `user_id` |
+| 0053 | `OK: dry run lists exactly 0053_…` · `→ applying 0053_definer_helper_scope` · `up to date and verified` · `verify_0014a: OK` | 45 | `ba_private.helper_trusted`, `ba_private.inv_on_hand`; ninguna función auxiliar ejecutable por `anon` |
+| 0046 | ídem | 46 | tabla `assistant_action_kinds` |
+| 0047 | ídem | 47 | `document_emails`, `assistant_decide_strong` |
+| 0048 | ídem | 48 | `scheduler_runs`, `scheduler_run` |
+| 0049 | ídem | 49 | tipo `inventory_po_draft` en `assistant_action_kinds` |
+| 0050 | ídem | 50 | `scheduler_settings`, `scheduler_set_job`; ninguna empresa con tareas encendidas |
+| 0051 | ídem | 51 | `inventory_ledger_settings`, `inventory_ledger_status` |
+| 0052 | ídem | 52 | `mfa_session_status`; `ba_mfa_required` en cada tabla con `company_id` / `user_id` |
 
 En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / documentos / membresías sin cambios.
 
@@ -156,8 +169,8 @@ En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / do
 
 ## 5. Comprobaciones posteriores (después de 0052, el último paso)
 
-1. `staging:check`: `No pending migrations.`, 51 `✓`, `verify_after_migrations` igual que antes, `verify_0014a: OK`.
-2. `staging-backup.yml` otra vez (`expect_applied=51`) y conservar el artefacto.
+1. `staging:check`: `No pending migrations.`, 52 `✓`, `verify_after_migrations` igual que antes, `verify_0014a: OK`.
+2. `staging-backup.yml` otra vez (etiqueta `staging:backup-52`) y conservar el artefacto.
 3. `staging:test` (humo, Stripe TEST, RLS contra Staging, capturas, enlaces de Auth).
 4. Pruebas de aceptación de `docs/LAUNCH_VALIDATION.md` §3, como mínimo: asistente (A-1…A-8), programador (S-1…S-4),
    MFA (M-1…M-9), alcance de las funciones auxiliares (H-1…H-3) e inventario contable (I-4).
@@ -208,11 +221,11 @@ esperada, se para y se informa.
 | # | Paso externo | Qué cambia fuera | Esperado / criterio para seguir |
 |---|---|---|---|
 | E0 | Commit de los cambios locales en la rama `claude/businessai-platform-audit-vjjcoc` (sin promoción todavía) y push | GitHub; **Vercel despliega la Preview** de la rama automáticamente (sigue apuntando a Supabase Staging 0001–0045) | CI y `e2e-auth.yml` (30 suites) en verde; la Preview arranca y Configuración → Integraciones no muestra «Doble de pruebas local» |
-| E1 | Etiqueta `staging:check` | Nada (solo lectura) | Salida de §4 «Antes» con 43 filas; si Staging difiere de lo registrado (2026-11-18), parar |
-| E2 | Respaldo `staging-backup.yml` (`expect_applied=43`) + volcado propio del propietario | Artefacto cifrado | §3 |
+| E1 | Etiqueta `staging:check` | Nada (solo lectura) | Salida de §4 «Antes» (44 registradas con 0054); **hecho el 2026-12-13, run 49081036996, sin discrepancias** |
+| E2 | Respaldo: etiqueta `staging:backup-44` (solo el propietario) + volcado propio del propietario | Artefacto cifrado (sin push ni despliegue) | §3 |
 | E3 | Commit de promoción (§2.2) y push | Repositorio; la Preview se redespliega (sin cambio funcional) | CI en verde; `staging:check` lista los 8 como `Held` |
-| E4…E11 | `staging:migrate-0053`, luego `staging:migrate-0046` … `staging:migrate-0052`, uno por vez (orden de §1) | **Base de datos de Staging** | Tabla de §4 en cada paso; registros 44 → 51 |
-| E12 | `staging:check` + respaldo `expect_applied=51` | Artefacto | §5.1–5.2 |
+| E4…E11 | `staging:migrate-0053`, luego `staging:migrate-0046` … `staging:migrate-0052`, uno por vez (orden de §1) | **Base de datos de Staging** | Tabla de §4 en cada paso; registros 45 → 52 |
+| E12 | `staging:check` + respaldo `staging:backup-52` | Artefacto | §5.1–5.2 |
 | E13 | Variables de la Preview (Vercel, destino `preview`): `CRON_SECRET`; opcionales Resend / Anthropic | Vercel (solo Preview) + redeploy | Configuración → Integraciones las muestra «configuradas» |
 | E14 | Secreto `STAGING_CRON_SECRET` y variable `STAGING_URL` en GitHub | GitHub | etiqueta `staging:scheduler-pass` → `HTTP 200`, `ok: true` |
 | E15 | Recorrido de aceptación (`docs/STAGING_VALIDATION_RUN.md`) | Datos de prueba en Staging (cuentas QA) | Criterio de salida de `docs/LAUNCH_VALIDATION.md` §3.0 |
