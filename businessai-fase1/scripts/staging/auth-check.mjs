@@ -9,8 +9,8 @@
  *    Also scans the public /login JavaScript for any production ref.
  * 2. Staging Auth public settings (GET /auth/v1/settings with the
  *    publishable key): sign-ups enabled, email confirmation required.
- * 3. Number of users in staging Auth (service role, GET admin users; the
- *    count only — no emails or ids are printed).
+ * 3. Whether staging Auth has a user with a confirmed email (service role, GET admin
+ *    users). No count, email or id is printed: the Actions logs are public.
  * 4. Whether the database tables the app needs exist (REST probe on
  *    `memberships` and the `create_company` function), i.e. migrations.
  *
@@ -106,16 +106,17 @@ async function main() {
     out('INFO', `email confirmation ${j.mailer_autoconfirm ? 'NOT required (auto-confirm on)' : 'required (a confirmation email must be opened before signing in)'}`)
   }
 
-  // 3. Users in staging Auth (count only).
+  // 3. Users in staging Auth: only whether a confirmed user exists (no count, no email, no id).
   const u = await fetch(`${supa}/auth/v1/admin/users?page=1&per_page=1000`, {
     headers: { apikey: env.STAGING_SUPABASE_SERVICE_ROLE_KEY ?? '', Authorization: `Bearer ${env.STAGING_SUPABASE_SERVICE_ROLE_KEY ?? ''}` },
   })
   if (!u.ok) fail(`staging Auth users: HTTP ${u.status}`)
   else {
     const j = await u.json()
+    // No number is printed: the repository and its Actions logs are public.
     const users = j.users ?? []
-    const confirmed = users.filter((x) => x.email_confirmed_at).length
-    out('INFO', `users in staging Auth: ${users.length} (${confirmed} with confirmed email)`)
+    const anyConfirmed = users.some((x) => x.email_confirmed_at)
+    out('INFO', anyConfirmed ? 'staging Auth: at least one user with a confirmed email (count not printed)' : 'staging Auth: no user with a confirmed email')
   }
 
   // 4. Database objects the app needs (migrations applied?).

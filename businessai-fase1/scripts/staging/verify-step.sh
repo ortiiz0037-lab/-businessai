@@ -12,7 +12,9 @@
 #     Banking-evidence bucket with its 3 policies; for 0045, no write on the deletion
 #     audit for anon / authenticated, the issue snapshot trigger and the record of the
 #     revoked grants that its rollback uses);
-#   * business row counts are printed for the record (not changed by migrations).
+#   * business row counts are unchanged: compared with COUNTS_BEFORE_FILE (taken before the apply by
+#     the workflow, read-only) and NEVER printed (public logs: no number of companies, clients, documents,
+#     payments). Only PASS / FAIL and, on a difference, the table names.
 # Usage: STAGING_DB_URL=… EXPECT_STAGING_REF=<staging ref> PRODUCTION_PROJECT_REF=<prod ref> \
 #        bash scripts/staging/verify-step.sh 0037_studio_branches
 # A failure stops the workflow run but does NOT roll back the migration (rollback is a
@@ -94,6 +96,11 @@ if [[ "$step" == 0054_ai_spend_guard ]]; then
   ok "$(ro -c "select concat_ws(',', cap_nanos, spent_nanos, reserved_nanos, stopped, cardinality(allowed_models)) from ba_private.ai_spend_state s, lateral (select coalesce(sum(cost_nanos) filter (where status in ('settled','released','expired','unsafe')), 0) spent_nanos, coalesce(sum(reserved_nanos) filter (where status = 'reserved'), 0) reserved_nanos from ba_private.ai_spend_calls) c, lateral (select s.stopped_at is not null stopped) x")" "4500000000,0,0,f,0" "spend guard: cap US\$4.50, nothing spent or reserved, not stopped, no model approved yet"
   ok "$(ro -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'ai_spend_%' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))")" 0 "spend guard: no function executable by anon / authenticated"
 fi
-echo "rows (companies, memberships, clients, documents, payments): $(ro -c "select concat_ws(',', (select count(*) from public.companies), (select count(*) from public.memberships), (select count(*) from public.clients), (select count(*) from public.documents), (select count(*) from public.payments))")"
+# business row counts: COMPARED with the snapshot taken (read-only, not printed) before the apply, never printed
+if [[ -n "${COUNTS_BEFORE_FILE:-}" ]]; then
+  compare_business_counts "$COUNTS_BEFORE_FILE" || fail=1
+else
+  echo "NOTE: business row counts not compared (no COUNTS_BEFORE_FILE snapshot given)"
+fi
 [[ $fail -eq 0 ]] && echo "OK: $step verified (read-only)" || echo "STOPPED: $step verification failed. It is NOT rolled back automatically."
 exit $fail

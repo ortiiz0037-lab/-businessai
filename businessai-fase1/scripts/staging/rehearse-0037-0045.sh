@@ -8,7 +8,8 @@
 # It runs the REAL scripts/staging/apply-migrations.sh with the REAL pinned
 # staging / production refs (local role names), exactly as staging.yml does:
 #   0. Staging today: 0001–0036 through the script, staging marker, fictitious
-#      data like the staging tests leave; 0037–0045 held without approval.
+#      data like the staging tests leave; 0037–0045 and the later drafts of the Staging order
+#      (0054, 0053, 0046 … 0052) held without approval.
 #   1. Backup before the first step: pg_dump -Fc (the owner's §1b dump).
 #   2. For each draft, in order: DRY_RUN with APPROVED_DRAFTS=<that one> lists
 #      exactly it and holds the rest (nothing written); apply → only it is
@@ -20,7 +21,7 @@
 #      another company sees nothing (RLS).
 #   4. Recovery A (rollback scripts, no module data written): 0045 → 0037 in
 #      reverse order, deleting each record from ba_meta.applied_migrations →
-#      catalog fingerprint identical to step 0 and 0037–0045 held again.
+#      catalog fingerprint identical to step 0 and 0037–0045 (and every later draft) held again.
 #   5. Recovery B (restore the step-1 dump into a new database): fingerprint
 #      and data identical to step 0.
 #
@@ -40,6 +41,11 @@ STG=wbfpvxptoujgvflljasc; PROD=rugqcumiuqrjbfwpuslm   # the pinned refs of .gith
 DB=ba_rehearsal_s10
 BEFORE=0015_documents_lifecycle,0016_billing_hardening,0017_plan_features,0018_team,0019_crm,0020_workforce,0021_workforce_kiosk,0022_workforce_rules,0023_ledger,0024_payables,0025_receivables,0026_bank_reconciliation,0027_statements_budgets,0028_document_studio,0029_assistant,0030_intelligence_core,0031_intelligence_insights,0032_assistant_bank_summary,0033_workforce_hr,0034_payroll,0035_crm,0036_workforce_access_check
 STEPS=(0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization)
+# The drafts held after a given migration = every later one in the CURRENT Staging order (ORDER then STAGING_ONLY of
+# apply-migrations.sh, as staging.yml reads it): after 0045 come 0054, 0053, 0046 … 0052, each with its own approval.
+# Derived from the script, never a fixed list, so a new migration in the order cannot make this rehearsal stale.
+ORDER_ALL=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' "$root/scripts/staging/apply-migrations.sh" | grep -oE '[0-9]{4}[a-z]?_[a-z0-9_]+')
+held_after() { sed -n "/^$1\$/,\$p" <<<"$ORDER_ALL" | tail -n +2 | paste -sd' ' -; }
 # role_permissions rows expected after each step (130 at 0036; docs/STAGING_STATUS.md §8)
 MATRIX=(130 130 135 135 135 135 143 153 153)
 q() { $PSQL_ADMIN -X -q -v ON_ERROR_STOP=1 "$@"; }
@@ -76,8 +82,8 @@ counts() { q -d "$DB" -tA -c "select (select count(*) from public.companies)||'/
 base_counts=$(counts)
 ok "$(q -d $DB -tA -c "select count(*) from public.role_permissions")" 130 "permission matrix: 130 rows at 0036"
 o="$(mig "$(url $DB)" DRY_RUN=1)"
-ok "$(grep -c '^Held (draft not approved.*): 0037_studio_branches 0038_studio_finance 0039_catalog 0040_assistant_finance 0041_studio_advanced 0042_banking 0043_inventory 0044_pos 0045_platform_stabilization$' <<<"$o")/$(grep -c '^No pending migrations' <<<"$o")" "1/1" \
-  "staging:check shape: nothing pending, 0037–0045 held (no 0001–0036 file changed)"
+ok "$(grep -cxF "Held (draft not approved — pass APPROVED_DRAFTS to apply): $(held_after 0036_workforce_access_check)" <<<"$o")/$(grep -c '^No pending migrations' <<<"$o")" "1/1" \
+  "staging:check shape: nothing pending, 0037–0045 and every later draft of the Staging order held (no 0001–0036 file changed)"
 fp $DB > "$WORK/fp0"
 
 echo "== 1. Backup before the first step (owner's logical dump, §1b)"
@@ -87,11 +93,11 @@ echo "== 2. One draft per run, in order"
 o="$(mig "$(url $DB)" APPROVED_DRAFTS=0039_catalog)"
 ok "$(grep -c '^→ applying' <<<"$o")" 0 "approving a later draft alone (0039) applies nothing: 0037 is held first"
 for i in "${!STEPS[@]}"; do
-  m=${STEPS[$i]}; rest=("${STEPS[@]:$((i+1))}")
+  m=${STEPS[$i]}
   fp $DB > "$WORK/fp_pre"
   o="$(mig "$(url $DB)" DRY_RUN=1 APPROVED_DRAFTS=$m)"
-  held_ok=1; [[ ${#rest[@]} -gt 0 ]] && held_ok=$(grep -c "^Held (draft not approved.*): ${rest[*]}$" <<<"$o")
-  ok "$(grep -c "^Pending: $m$" <<<"$o")/$held_ok" "1/1" "$m dry run: pending exactly $m, later drafts held"
+  held_ok=$(grep -cxF "Held (draft not approved — pass APPROVED_DRAFTS to apply): $(held_after "$m")" <<<"$o")
+  ok "$(grep -c "^Pending: $m$" <<<"$o")/$held_ok" "1/1" "$m dry run: pending exactly $m, every later draft of the Staging order held"
   fp $DB > "$WORK/fp_dry"; ok "$(diff -q "$WORK/fp_pre" "$WORK/fp_dry" >/dev/null && echo same || echo changed)" same "$m dry run wrote nothing"
   o="$(mig "$(url $DB)" APPROVED_DRAFTS=$m)"
   ok "$(grep -oE 'applying [0-9a-z_]+' <<<"$o" | tr '\n' ' ')$(grep -c 'Staging database is up to date and verified' <<<"$o")" "applying $m 1" "$m applied alone: up to date and verified"
@@ -129,7 +135,7 @@ fp "${DB}_rb" > "$WORK/fp_rb"
 ok "$(diff -q "$WORK/fp0" "$WORK/fp_rb" >/dev/null && echo same || echo changed)" same "catalog fingerprint identical to the 0036 state"
 diff "$WORK/fp0" "$WORK/fp_rb" | head -20 | sed 's/^/    diff: /' 
 o="$(mig "$(url ${DB}_rb)" DRY_RUN=1 STATUS=1 VERIFY_0014A=1)"
-ok "$(grep -c '^Held (draft not approved.*): 0037_studio_branches .* 0045_platform_stabilization$' <<<"$o")/$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '✓' <<<"$o")" "1/1/34" \
+ok "$(grep -cxF "Held (draft not approved — pass APPROVED_DRAFTS to apply): $(held_after 0036_workforce_access_check)" <<<"$o")/$(grep -c '^verify_0014a: OK$' <<<"$o")/$(grep -c '✓' <<<"$o")" "1/1/34" \
   "after recovery A: 0037–0045 held again, verify_0014a OK, 34 recorded"
 ok "$(q -d ${DB}_rb -tA -c "select count(*) from public.role_permissions")" 130 "after recovery A: permission matrix back to 130"
 

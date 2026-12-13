@@ -38,7 +38,7 @@ COUNTS="select concat_ws(',', (select count(*) from public.companies), (select c
 fail=0
 before_counts="$(ro -c "$COUNTS")" && [[ -n "$before_counts" ]] || { echo "ERROR: cannot read the row counts; nothing was run"; exit 1; }
 before_fp="$(catalog_fp "$sb/tests/local/catalog_fingerprint.sql")" || { echo "ERROR: cannot read the catalog fingerprint before the tests; nothing was run"; exit 1; }
-echo "before: rows (companies,memberships,users,employees,linked,pending_links,wf_events,punches,used_links,clients,documents,payments) = $before_counts"
+echo "before: row counts of 12 tables read (compared after the tests, never printed: the logs are public)"
 for t in "108_workforce_access:ALL WORKFORCE ACCESS TESTS PASSED" "102_workforce_hr:ALL WORKFORCE HR TESTS PASSED"; do
   f="$sb/tests/local/${t%%:*}.test.sql"
   out="$(printf 'begin;\n\\i %s\nrollback;\n' "$f" | PGOPTIONS='-c client_min_messages=notice' p 2>&1)"; rc=$?
@@ -47,8 +47,7 @@ for t in "108_workforce_access:ALL WORKFORCE ACCESS TESTS PASSED" "102_workforce
   else fail=1; echo "FAIL: ${t%%:*} on staging (rolled back): rc=$rc pass=$n_pass fail=$n_fail"; grep -E 'FAIL:|ERROR' <<<"$out" | head -8; fi
 done
 if after_counts="$(ro -c "$COUNTS")" && [[ -n "$after_counts" ]]; then
-  echo "after:  rows = $after_counts"
-  [[ "$before_counts" == "$after_counts" ]] && echo "PASS: no row added, changed or removed (counts identical)" || { fail=1; echo "FAIL: row counts changed"; }
+  [[ "$before_counts" == "$after_counts" ]] && echo "PASS: no row added, changed or removed (counts identical)" || { fail=1; echo "FAIL: row counts changed (numbers not printed)"; }
 else fail=1; echo "FAIL: cannot read the row counts after the tests"; fi
 if after_fp="$(catalog_fp "$sb/tests/local/catalog_fingerprint.sql")"; then
   [[ "$before_fp" == "$after_fp" ]] && echo "PASS: catalog identical before/after the tests ($after_fp)" || { fail=1; echo "FAIL: catalog changed"; }

@@ -802,6 +802,7 @@ describe('staging-backup.yml: read-only, pinned, encrypted-only artifact', () =>
     const js = ifExpr
       .replace(/github\.event\.label\.name/g, JSON.stringify(label))
       .replace(/github\.event\.sender\.login/g, JSON.stringify(sender))
+      .replace(/github\.triggering_actor/g, JSON.stringify('ortiiz0037-lab'))
       .replace(/github\.repository_owner/g, JSON.stringify('ortiiz0037-lab'))
       .replace(/github\.event\.pull_request\.head\.repo\.full_name/g, JSON.stringify(head))
       .replace(/github\.event\.pull_request\.state/g, JSON.stringify(state))
@@ -903,7 +904,7 @@ describe('staging-backup.yml: read-only, pinned, encrypted-only artifact', () =>
 
 describe('label workflows: a skipped job never cancels the run that has work', () => {
   it('the staging concurrency group is on the job, never on the workflow', () => {
-    for (const f of ['staging.yml', 'staging-test.yml', 'staging-demo.yml', 'staging-backup.yml', 'staging-auth-email.yml', 'staging-domain-check.yml', 'staging-app-url.yml', 'staging-auth-templates.yml', 'staging-auth-smtp.yml']) {
+    for (const f of ['staging.yml', 'staging-test.yml', 'staging-demo.yml', 'staging-backup.yml', 'staging-rollback.yml', 'staging-auth-email.yml', 'staging-domain-check.yml', 'staging-app-url.yml', 'staging-auth-templates.yml', 'staging-auth-smtp.yml']) {
       const yml = readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), 'utf8')
       expect(yml, f).not.toMatch(/^concurrency:/m)
       expect(yml, f).toMatch(/\njobs:\n  [a-z]+:\n    concurrency: staging\n/)
@@ -940,5 +941,351 @@ describe('staging Auth email: no email in staging:test, two real emails only wit
     // no interpolation of the address or a password in any printed line (literal words like "email" are fine)
     expect(src).not.toMatch(/(console\.log|info|check)\([^\n]*\$\{(email|probe|mailbox\.[a-z]+|password|newPassword)\}/)
     expect(src).toContain('mailer_autoconfirm === false')
+  })
+})
+
+/** GitHub `if:` of a workflow's job (folded `>-` block), evaluated for one event with literal values only. */
+type GhEvent = { name?: string; label?: string; sender?: string; triggering?: string; head?: string; state?: string; repo?: string }
+const jobIf = (yml: string) => /\n    if: >-\n((?:      .+\n)+)/.exec(yml)![1].replace(/\s+/g, ' ').trim()
+const evalJobIf = (expr: string, { name = 'pull_request', label = '', sender = 'ortiiz0037-lab', triggering = 'ortiiz0037-lab', head = 'ortiiz0037-lab/-businessai', state = 'open', repo = 'ortiiz0037-lab/-businessai' }: GhEvent) => {
+  const js = expr
+    .replace(/github\.event_name/g, JSON.stringify(name))
+    .replace(/github\.triggering_actor/g, JSON.stringify(triggering))
+    .replace(/github\.event\.label\.name/g, JSON.stringify(label))
+    .replace(/github\.event\.sender\.login/g, JSON.stringify(sender))
+    .replace(/github\.repository_owner/g, JSON.stringify('ortiiz0037-lab'))
+    .replace(/github\.event\.pull_request\.head\.repo\.full_name/g, JSON.stringify(head))
+    .replace(/github\.event\.pull_request\.state/g, JSON.stringify(state))
+    .replace(/github\.repository/g, JSON.stringify(repo))
+  expect(js, 'only literals and operators left').not.toMatch(/github\.|secrets\.|vars\.|inputs\./)
+  return new Function(`return (${js.replace(/'/g, '"')})`)() as boolean
+}
+/** Runs one `run: |` step of a workflow exactly as written (bash -e), with a fake GITHUB_ENV. */
+const runStep = (step: string, env: Record<string, string>, cwd?: string) => {
+  const script = /run: \|\n((?:          .*\n)+)/.exec(step)![1].replace(/^ {10}/gm, '')
+  const dir = mkdtempSync(join(tmpdir(), 'wf-step-'))
+  const ghEnv = join(dir, 'env'); writeFileSync(ghEnv, '')
+  const r = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', cwd, env: { NODE_ENV: 'test', PATH: process.env.PATH!, GITHUB_ENV: ghEnv, ...env } })
+  const result = { status: r.status, out: r.stdout + r.stderr, ghEnv: readFileSync(ghEnv, 'utf8') }
+  rmSync(dir, { recursive: true, force: true })
+  return result
+}
+const stepOf = (yml: string, name: string) => {
+  const from = yml.indexOf(`- name: ${name}`)
+  expect(from, name).toBeGreaterThan(0)
+  const next = yml.indexOf('\n      - ', from + 1)
+  return yml.slice(from, next < 0 ? undefined : next)
+}
+/** Digits next to a business table name, or a "rows" line: a public log must never carry them. */
+const BUSINESS_NUMBER = /(companies|memberships|clients|documents|payments)[^a-z\n]*[0-9]|^rows/m
+
+describe('staging.yml: only the repository owner starts it (label or manual run)', () => {
+  const yml = readFileSync(new URL('../../.github/workflows/staging.yml', import.meta.url), 'utf8')
+  const expr = jobIf(yml)
+  it('the job condition requires the owner as sender for every label, including staging:migrate-0053', () => {
+    expect(expr.startsWith('github.triggering_actor == github.repository_owner && github.event.sender.login == github.repository_owner && (')).toBe(true)
+    expect(evalJobIf(expr, { label: 'staging:migrate-0053', triggering: 'someone-else' }), 're-run by a collaborator').toBe(false)
+    for (const label of ['staging:migrate-0053', 'staging:migrate-0046', 'staging:migrate-0054', 'staging:check', 'staging:run', 'staging:migrate'])
+      expect(evalJobIf(expr, { label }), label).toBe(true)
+    for (const sender of ['someone-else', 'claude[bot]', 'github-actions[bot]', 'dependabot[bot]', 'ortiiz0037-lab2', 'Ortiiz0037-lab ', ''])
+      expect(evalJobIf(expr, { label: 'staging:migrate-0053', sender }), JSON.stringify(sender)).toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:migrate-0053', head: 'attacker/-businessai' }), 'fork').toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:migrate-0055' }), 'unknown label').toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:test' }), 'staging:test').toBe(false)
+  })
+  it('a manual run (workflow_dispatch) also starts only for the owner', () => {
+    expect(evalJobIf(expr, { name: 'workflow_dispatch' })).toBe(true)
+    expect(evalJobIf(expr, { name: 'workflow_dispatch', sender: 'someone-else' })).toBe(false)
+  })
+  it('the first step checks the owner again from the event (values only through env)', () => {
+    const steps = yml.slice(yml.indexOf('\n    steps:\n'))
+    expect(steps.indexOf('- name: "Guard: only the repository owner starts or re-runs this workflow"')).toBeLessThan(steps.indexOf('- uses: actions/checkout@v4'))
+    const guard = stepOf(yml, '"Guard: only the repository owner starts or re-runs this workflow"')
+    expect(guard).toContain('SENDER: ${{ github.event.sender.login }}')
+    expect(guard, 'no expression inside the script').not.toMatch(/run: \|[\s\S]*\$\{\{/)
+    expect(runStep(guard, { EVENT: 'pull_request', SENDER: 'ortiiz0037-lab', TRIGGERING: 'ortiiz0037-lab', OWNER: 'ortiiz0037-lab' }).status).toBe(0)
+    for (const SENDER of ['someone-else', '', 'ortiiz0037-lab ']) {
+      const r = runStep(guard, { EVENT: 'pull_request', SENDER, TRIGGERING: 'ortiiz0037-lab', OWNER: 'ortiiz0037-lab' })
+      expect(r.status, JSON.stringify(SENDER)).not.toBe(0)
+      expect(r.out).toContain('only the repository owner')
+    }
+  })
+})
+
+describe('migration logs: no number of companies, clients, documents or payments (public repository)', () => {
+  const yml = readFileSync(new URL('../../.github/workflows/staging.yml', import.meta.url), 'utf8')
+  const step = readFileSync(new URL('../scripts/staging/verify-step.sh', import.meta.url), 'utf8')
+  const v36 = readFileSync(new URL('../scripts/staging/verify-0036.sh', import.meta.url), 'utf8')
+  const lib = fileURLToPath(new URL('../scripts/staging/verify-lib.sh', import.meta.url))
+  /** compare_business_counts with a fake read-only ro() returning NOW (tab-separated table / count lines). */
+  const compare = (before: string | null, now: string, readFails = false) => {
+    const dir = mkdtempSync(join(tmpdir(), 'counts-'))
+    const file = join(dir, 'before')
+    if (before !== null) writeFileSync(file, before)
+    const r = spawnSync('bash', ['-c', `source "$LIB"; ro() { ${readFails ? 'return 1' : 'printf "%s\\n" "$NOW"'}; }; compare_business_counts "$FILE"`],
+      { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH!, LIB: lib, NOW: now, FILE: file } })
+    rmSync(dir, { recursive: true, force: true })
+    return { status: r.status, out: r.stdout + r.stderr }
+  }
+  const counts = (c: number) => ['companies', 'memberships', 'clients', 'documents', 'payments'].map((t, i) => `${t}\t${c + i * 7}`).join('\n')
+  it('verify-step.sh and verify-0036.sh print no business count', () => {
+    expect(step).not.toMatch(/echo "rows/)
+    expect(step).not.toMatch(/echo[^\n]*count\(\*\) from public\.(companies|clients|documents|payments|memberships)/)
+    expect(v36).not.toMatch(/echo "(before|after):[^"]*\$(before|after)_counts/)
+    expect(v36).not.toMatch(/echo[^\n]*\$(before|after)_counts/)
+    expect(step).toContain('compare_business_counts "$COUNTS_BEFORE_FILE" || fail=1')
+  })
+  it('compare_business_counts: PASS when equal, FAIL naming only the tables when not, never a number', () => {
+    const same = compare(counts(1234), counts(1234))
+    expect(same.status).toBe(0)
+    expect(same.out).toMatch(/^PASS: business row counts unchanged/)
+    const changed = compare(counts(1234), counts(1234).replace('clients\t1248', 'clients\t1249'))
+    expect(changed.status).toBe(1)
+    expect(changed.out.trim()).toBe('FAIL: business row counts changed or incomplete for: clients')
+    const missingTable = compare(counts(5).split('\n').slice(0, 4).join('\n'), counts(5).split('\n').slice(0, 4).join('\n'))
+    expect(missingTable.status, 'a snapshot without every table never passes').toBe(1)
+    expect(compare(null, counts(5)).out).toMatch(/^FAIL: business row counts: no snapshot/)
+    expect(compare('', counts(5)).status).toBe(1)
+    expect(compare(counts(5), '', true).out).toMatch(/^FAIL: business row counts: cannot read them/)
+    for (const r of [same, changed, compare(null, counts(5)), compare(counts(5), counts(6))]) {
+      expect(r.out).not.toMatch(/[0-9]/)
+      expect(r.out).not.toMatch(BUSINESS_NUMBER)
+    }
+  })
+  it('the workflow keeps a snapshot before the apply (runner temp, never printed or uploaded) and verify-step compares it', () => {
+    expect(yml).toContain('umask 077; business_counts > "$RUNNER_TEMP/ba-counts-before" ) && [ -s "$RUNNER_TEMP/ba-counts-before" ]')
+    expect(yml).toContain('strict_staging_url "$STAGING_DB_URL" "$PINNED_STAGING_REF" "$PINNED_PRODUCTION_REF" >/dev/null || exit 1')
+    expect(yml).toContain('COUNTS_BEFORE_FILE="$RUNNER_TEMP/ba-counts-before"')
+    expect(yml).not.toMatch(/cat "\$RUNNER_TEMP\/ba-counts-before"|ba-counts-before[^\n]*upload|path:[^\n]*ba-counts/)
+    const apply = yml.indexOf('echo "== Apply"'), snap = yml.indexOf('business_counts > "$RUNNER_TEMP/ba-counts-before"')
+    expect(snap).toBeGreaterThan(0)
+    expect(snap, 'snapshot before the apply').toBeLessThan(apply)
+  })
+})
+
+describe('staging-rollback.yml + rollback-migration.sh: owner-only, one Staging-only migration, record restored', () => {
+  const yml = readFileSync(new URL('../../.github/workflows/staging-rollback.yml', import.meta.url), 'utf8')
+  const sh = readFileSync(new URL('../scripts/staging/rollback-migration.sh', import.meta.url), 'utf8')
+  const script = fileURLToPath(new URL('../scripts/staging/rollback-migration.sh', import.meta.url))
+  const app = fileURLToPath(new URL('..', import.meta.url))
+  const expr = jobIf(yml)
+  const nums = ['0046', '0047', '0048', '0049', '0050', '0051', '0052', '0053', '0054']
+  const rb = (target: string, env: Record<string, string> = {}) => {
+    const r = spawnSync('bash', [script, target], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH!, ...env } })
+    return { status: r.status, out: r.stdout + r.stderr }
+  }
+  const PIN = { STAGING_PROJECT_REF: 'wbfpvxptoujgvflljasc', EXPECT_STAGING_REF: 'wbfpvxptoujgvflljasc', PRODUCTION_PROJECT_REF: 'rugqcumiuqrjbfwpuslm' }
+
+  it('starts only from a labeled pull request; never a push, schedule or manual run', () => {
+    expect(yml).toMatch(/\non:\n  pull_request:\n    types: \[labeled\]\n\n/)
+    expect(yml).not.toMatch(/^\s+push:|workflow_dispatch|schedule:|pull_request_target|paths:/m)
+    expect(yml).toMatch(/\npermissions:\n  contents: read\n/)
+  })
+  it('the job runs only for the exact labels, from the owner, on an open same-repository pull request', () => {
+    for (const n of nums) {
+      expect(evalJobIf(expr, { label: `staging:rollback-${n}` }), n).toBe(true)
+      expect(evalJobIf(expr, { label: `staging:rollback-check-${n}` }), `check ${n}`).toBe(true)
+    }
+    for (const label of ['staging:rollback-0045', 'staging:rollback-0055', 'staging:rollback-53', 'staging:rollback', 'staging:rollback-0053 ',
+      'Staging:rollback-0053', 'staging:rollback-check', 'staging:migrate-0053', 'staging:check', 'staging:backup-45'])
+      expect(evalJobIf(expr, { label }), JSON.stringify(label)).toBe(false)
+    for (const sender of ['someone-else', 'claude[bot]', ''])
+      expect(evalJobIf(expr, { label: 'staging:rollback-0053', sender }), JSON.stringify(sender)).toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:rollback-0053', head: 'attacker/-businessai' }), 'fork').toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:rollback-0053', state: 'closed' }), 'closed').toBe(false)
+    expect(evalJobIf(expr, { label: 'staging:rollback-0053', repo: 'someone/fork' }), 'other repository').toBe(false)
+  })
+  it('the first step re-checks label, owner, repository and state; sets the mode and number from the label only', () => {
+    const guard = stepOf(yml, '"Guard: exact label, owner only, same-repository open pull request"')
+    expect(guard).toContain('working-directory: .')
+    expect(guard, 'no expression inside the script').not.toMatch(/run: \|[\s\S]*\$\{\{/)
+    const base = { OWNER: 'ortiiz0037-lab', SENDER: 'ortiiz0037-lab', HEAD_REPO: 'ortiiz0037-lab/-businessai', REPO: 'ortiiz0037-lab/-businessai', PR_STATE: 'open' }
+    expect(runStep(guard, { ...base, LABEL: 'staging:rollback-0053' }).ghEnv).toBe('ROLLBACK_MODE=apply\nROLLBACK_NUM=0053\n')
+    expect(runStep(guard, { ...base, LABEL: 'staging:rollback-check-0054' }).ghEnv).toBe('ROLLBACK_MODE=check\nROLLBACK_NUM=0054\n')
+    for (const env of [{ LABEL: 'staging:rollback-0045' }, { LABEL: 'staging:rollback-0053; touch /tmp/x' }, { LABEL: 'staging:rollback-0053\nstaging:rollback-0054' },
+      { LABEL: 'staging:rollback-0053', SENDER: 'someone-else' }, { LABEL: 'staging:rollback-0053', HEAD_REPO: 'attacker/-businessai' },
+      { LABEL: 'staging:rollback-0053', PR_STATE: 'closed' }]) {
+      const r = runStep(guard, { ...base, ...env })
+      expect(r.status, JSON.stringify(env)).not.toBe(0)
+      expect(r.ghEnv, JSON.stringify(env)).toBe('')
+    }
+  })
+  it('the second step pins the projects and resolves the number to exactly one Staging-only migration', () => {
+    const pin = stepOf(yml, '"Guard: pinned staging project, never production; target is a Staging-only migration"')
+    const env = { ...PIN, PINNED_STAGING_REF: 'wbfpvxptoujgvflljasc', PINNED_PRODUCTION_REF: 'rugqcumiuqrjbfwpuslm', STAGING_DB_URL: 'placeholder' }
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0053' }, app).ghEnv).toBe('ROLLBACK_TARGET=0053_definer_helper_scope\n')
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0054' }, app).ghEnv).toBe('ROLLBACK_TARGET=0054_ai_spend_guard\n')
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0045' }, app).status, '0045 is not Staging-only').not.toBe(0)
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0053', STAGING_PROJECT_REF: 'otherref' }, app).status).not.toBe(0)
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0053', PRODUCTION_PROJECT_REF: 'otherref' }, app).status).not.toBe(0)
+    expect(runStep(pin, { ...env, ROLLBACK_NUM: '0053', STAGING_DB_URL: '' }, app).status).not.toBe(0)
+  })
+  it('the plan always runs read-only first; only the apply label writes, with the target confirmed; only STAGING_DB_URL', () => {
+    expect(yml).toContain('PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" DRY_RUN=1 \\\n            bash scripts/staging/rollback-migration.sh "$ROLLBACK_TARGET"')
+    const apply = stepOf(yml, '"Rollback (one transaction) + read-only checks"')
+    expect(apply).toContain("if: env.ROLLBACK_MODE == 'apply'")
+    expect(apply).toContain('CONFIRM_ROLLBACK="$ROLLBACK_TARGET"')
+    expect(yml.indexOf('DRY_RUN=1')).toBeLessThan(yml.indexOf('CONFIRM_ROLLBACK='))
+    expect([...yml.matchAll(/secrets\.([A-Z_]+)/g)].map((m) => m[1]).filter((s, i, a) => a.indexOf(s) === i)).toEqual(['STAGING_DB_URL'])
+    expect(yml).toContain('PINNED_STAGING_REF: wbfpvxptoujgvflljasc')
+    expect(yml).toContain('PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm')
+    const code = yml.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')
+    expect(code, 'no Stripe, Vercel, artifact or migration apply').not.toMatch(/stripe|vercel|upload-artifact|DO_MIGRATIONS|APPROVED_DRAFTS/i)
+  })
+  it('rollback-migration.sh refuses before connecting: bad, unknown or non Staging-only target; no confirmation; Production', () => {
+    for (const t of ['', '0053', '0053; drop table x', '../0053_definer_helper_scope', '0045_platform_stabilization', '0001_initial', '0055_next'])
+      expect(rb(t, { ...PIN, DRY_RUN: '1', STAGING_DB_URL: 'postgresql://postgres.wbfpvxptoujgvflljasc@h/db' }).status, JSON.stringify(t)).toBe(1)
+    for (const t of ['0045_platform_stabilization', '0001_initial', '0055_next', '0044_pos']) {
+      const r = rb(t, { ...PIN, DRY_RUN: '1', STAGING_DB_URL: 'postgresql://postgres.wbfpvxptoujgvflljasc@h/db' })
+      expect(r.out, t).toContain('is not a Staging-only migration')
+      expect(r.out, `${t}: refused before any connection`).not.toMatch(/PASS:|cannot connect/)
+    }
+    const noConfirm = rb('0053_definer_helper_scope', { ...PIN, STAGING_DB_URL: 'postgresql://postgres.wbfpvxptoujgvflljasc@h/db' })
+    expect(noConfirm.out).toContain('CONFIRM_ROLLBACK must repeat the target')
+    expect(rb('0053_definer_helper_scope', { ...PIN, CONFIRM_ROLLBACK: '0054_ai_spend_guard', STAGING_DB_URL: 'x' }).out).toContain('CONFIRM_ROLLBACK must repeat')
+    const prod = rb('0053_definer_helper_scope', { ...PIN, CONFIRM_ROLLBACK: '0053_definer_helper_scope', STAGING_DB_URL: 'postgresql://postgres.rugqcumiuqrjbfwpuslm@h/db' })
+    expect(prod.status).toBe(1)
+    expect(prod.out).toMatch(/PRODUCTION project|does not belong to the staging project/)
+    expect(rb('0053_definer_helper_scope', { ...PIN, PRODUCTION_PROJECT_REF: '', CONFIRM_ROLLBACK: '0053_definer_helper_scope', STAGING_DB_URL: 'postgresql://postgres.wbfpvxptoujgvflljasc@h/db' }).out)
+      .toContain('PRODUCTION_PROJECT_REF is required')
+    expect(rb('0053_definer_helper_scope', { ...PIN, STAGING_PROJECT_REF: 'otherref1', CONFIRM_ROLLBACK: '0053_definer_helper_scope', STAGING_DB_URL: 'postgresql://postgres.wbfpvxptoujgvflljasc@h/db' }).out)
+      .toContain('not the pinned Staging project')
+    for (const r of [noConfirm, prod]) expect(r.out).toContain('Nothing was changed.')
+  })
+  it('the rollback and the record deletion are one transaction, the record must match the file, reverse order is enforced', () => {
+    expect(sh).toContain("printf 'begin;\\nset local lock_timeout = %s;\\n' \"'5s'\"")
+    expect(sh).toContain("body=\"$(grep -v -e '^begin;$' -e '^commit;$' \"$rb\")\"")
+    expect(sh).toContain("delete from ba_meta.applied_migrations where name = '%s' and sha256 = '%s';")
+    expect(sh).toContain('if not found then raise exception')
+    expect(sh).toContain('[[ "$recorded" =~ ^[0-9a-f]{64}$ && "$recorded" == "$sum" ]]')
+    expect(sh).toContain('roll back in reverse order')
+    expect(sh).toContain('[[ "$fp" == 0 ]] || die "this database looks like PRODUCTION')
+    expect(sh).toContain('[[ "$marker" == staging ]]')
+    expect(sh).toContain('compare_business_counts "$snap" || fail=1')
+    expect(sh).toContain('APPROVED_DRAFTS= DRY_RUN=1 bash "$here/apply-migrations.sh"')
+    expect(sh, 'no business number printed').not.toMatch(/echo[^\n]*count\(\*\) from public\./)
+    // every Staging-only rollback is exactly one transaction ending with commit; (what the script requires)
+    for (const f of readdirSync(new URL('../supabase/rollback/', import.meta.url)).filter((f) => /^00(4[6-9]|5[0-4])_rollback\.sql$/.test(f))) {
+      const body = readFileSync(new URL(`../supabase/rollback/${f}`, import.meta.url), 'utf8')
+      expect(body.match(/^begin;$/gm)?.length, f).toBe(1)
+      expect(body.match(/^commit;$/gm)?.length, f).toBe(1)
+      expect(body.trimEnd().endsWith('commit;'), f).toBe(true)
+    }
+  })
+})
+
+describe('every Staging workflow: only the repository owner starts it or re-runs it (sender + triggering actor)', () => {
+  const dir = new URL('../../.github/workflows/', import.meta.url)
+  const files = readdirSync(dir).filter((f) => /^staging.*\.yml$/.test(f)).sort()
+  const read = (f: string) => readFileSync(new URL(f, dir), 'utf8')
+  /** One event per workflow that the owner may start (the job must run for it). */
+  const VALID: Record<string, GhEvent[]> = {
+    'staging.yml': [{ label: 'staging:check' }, { label: 'staging:migrate-0053' }, { name: 'workflow_dispatch' }],
+    'staging-app-url.yml': [{ label: 'staging:app-url-plan' }],
+    'staging-auth-account.yml': [{ label: 'staging:auth-account-diagnose' }],
+    'staging-auth-email.yml': [{ label: 'staging:auth-email' }],
+    'staging-auth-health.yml': [{ name: 'schedule', sender: '' }, { name: 'workflow_dispatch' }],
+    'staging-auth-smtp.yml': [{ label: 'staging:auth-smtp-plan' }, { label: 'staging:auth-smtp-apply' }],
+    'staging-auth-templates.yml': [{ label: 'staging:auth-templates-plan' }, { label: 'staging:auth-templates-apply' }],
+    'staging-backup.yml': [{ label: 'staging:backup-45' }],
+    'staging-demo.yml': [{ label: 'staging:demo' }, { label: 'staging:demo-remove' }],
+    'staging-domain-check.yml': [{ label: 'staging:domain-check' }],
+    'staging-preview-auth.yml': [{ label: 'staging:preview-auth-check' }],
+    'staging-rollback.yml': [{ label: 'staging:rollback-check-0053' }, { label: 'staging:rollback-0053' }],
+    'staging-scheduler.yml': [{ label: 'staging:scheduler-pass' }, { name: 'workflow_dispatch' }],
+    'staging-test.yml': [{ label: 'staging:test' }],
+  }
+  const GUARD = [
+    '      - name: "Guard: only the repository owner starts or re-runs this workflow"',
+    '        env:',
+    '          EVENT: ${{ github.event_name }}',
+    '          SENDER: ${{ github.event.sender.login }}',
+    '          TRIGGERING: ${{ github.triggering_actor }}',
+    '          OWNER: ${{ github.repository_owner }}',
+    '        working-directory: .',
+    '        run: |',
+    '          [ -n "$OWNER" ] && [ "$TRIGGERING" = "$OWNER" ] || { echo "ERROR: only the repository owner can start or re-run this workflow"; exit 1; }',
+    '          [ "$EVENT" = schedule ] || [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start this workflow"; exit 1; }',
+    '          echo "OK: started by the repository owner"',
+    '',
+  ].join('\n')
+  it('the 14 Staging workflows are all covered (a new one must be added here)', () => {
+    expect(files).toEqual(Object.keys(VALID).sort())
+  })
+  it('each has one job whose condition runs for the owner and never for anyone else, nor for a re-run by anyone else', () => {
+    for (const f of files) {
+      const yml = read(f)
+      expect(yml.match(/\n {4}if: >-\n/g)?.length, `${f}: one job condition`).toBe(1)
+      expect(yml.slice(yml.indexOf('\njobs:\n')).match(/^ {2}[a-z][a-z0-9_-]*:\n/gm)?.length, `${f}: one job`).toBe(1)
+      const expr = jobIf(yml)
+      for (const ev of VALID[f]) {
+        expect(evalJobIf(expr, ev), `${f} ${JSON.stringify(ev)} by the owner`).toBe(true)
+        for (const other of ['someone-else', 'claude[bot]', 'github-actions[bot]', 'dependabot[bot]', 'ortiiz0037-lab2', ''])
+          expect(evalJobIf(expr, { ...ev, triggering: other }), `${f} ${JSON.stringify(ev)} re-run by ${other}`).toBe(false)
+        if (ev.name !== 'schedule')
+          for (const other of ['someone-else', 'claude[bot]', ''])
+            expect(evalJobIf(expr, { ...ev, sender: other }), `${f} ${JSON.stringify(ev)} sent by ${other}`).toBe(false)
+      }
+    }
+  })
+  it('only staging-auth-health.yml runs on a schedule (no sender), still only when its triggering actor is the owner', () => {
+    for (const f of files) expect(/^\s+schedule:/m.test(read(f).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')), f).toBe(f === 'staging-auth-health.yml')
+  })
+  it('the first step of every job is the same owner guard, before checkout, with event values only through env', () => {
+    for (const f of files) {
+      const yml = read(f)
+      const steps = yml.slice(yml.indexOf('\n    steps:\n') + '\n    steps:\n'.length)
+      expect(steps.startsWith(GUARD), f).toBe(true)
+    }
+  })
+  it('the owner guard, run as written: passes for the owner, refuses another sender or a re-run by anyone else', () => {
+    const guard = stepOf(read('staging-demo.yml'), '"Guard: only the repository owner starts or re-runs this workflow"')
+    const O = 'ortiiz0037-lab'
+    const cases: [Record<string, string>, number][] = [
+      [{ EVENT: 'pull_request', SENDER: O, TRIGGERING: O }, 0],
+      [{ EVENT: 'workflow_dispatch', SENDER: O, TRIGGERING: O }, 0],
+      [{ EVENT: 'schedule', SENDER: '', TRIGGERING: O }, 0],
+      [{ EVENT: 'pull_request', SENDER: O, TRIGGERING: 'collaborator' }, 1],
+      [{ EVENT: 'pull_request', SENDER: 'collaborator', TRIGGERING: O }, 1],
+      [{ EVENT: 'workflow_dispatch', SENDER: 'collaborator', TRIGGERING: 'collaborator' }, 1],
+      [{ EVENT: 'schedule', SENDER: '', TRIGGERING: 'collaborator' }, 1],
+      [{ EVENT: 'pull_request', SENDER: O, TRIGGERING: '' }, 1],
+      [{ EVENT: 'pull_request', SENDER: '', TRIGGERING: O }, 1],
+      [{ EVENT: 'pull_request', SENDER: O + ' ', TRIGGERING: O }, 1],
+    ]
+    for (const [env, want] of cases) expect(runStep(guard, { OWNER: O, ...env }).status, JSON.stringify(env)).toBe(want)
+    expect(runStep(guard, { OWNER: '', EVENT: 'pull_request', SENDER: '', TRIGGERING: '' }).status, 'no owner known').toBe(1)
+  })
+})
+
+describe('staging:check and the public docs: no number of Auth users nor business rows', () => {
+  const src = readFileSync(new URL('../scripts/staging/auth-check.mjs', import.meta.url), 'utf8')
+  it('prints only whether a confirmed user exists', () => {
+    expect(src).not.toMatch(/users\.length|confirmed\} with confirmed|\$\{users/)
+    expect(src).toContain("'staging Auth: at least one user with a confirmed email (count not printed)'")
+  })
+  it('the public docs carry no Staging Auth user count', () => {
+    for (const d of ['STAGING_PLAN_0046_0053.md', 'RELEASE_READINESS.md', 'STAGING_STATUS.md']) {
+      const doc = readFileSync(new URL(`../docs/${d}`, import.meta.url), 'utf8')
+      expect(doc, d).not.toMatch(/Auth: [0-9]+ usuarios|[0-9]+ usuarios en Auth|\([0-9]+ usuarios, [0-9]+ empresas\)/)
+    }
+  })
+  it('the Staging run history keeps its audit lines but no business row count (companies, documents, payments …)', () => {
+    const doc = readFileSync(new URL('../docs/STAGING_STATUS.md', import.meta.url), 'utf8')
+    expect(doc).not.toMatch(/filas sin cambios \([0-9]/)
+    expect(doc).not.toMatch(/\b[0-9]+ (empresas|documentos|clientes|pagos|membresías)\b/)
+    expect(doc).not.toMatch(/datos de negocio sin cambios: [0-9]/)
+    // the nine run rows 0037 … 0045 are still there, each with its comparison
+    for (let n = 37; n <= 45; n++) expect(doc, `00${n}`).toMatch(new RegExp(`\\n\\| 00${n} \\| Staging #[0-9]+ \\([0-9]+\\)[^\\n]*filas de negocio sin cambios \\(recuentos comparados, no publicados\\)`))
+  })
+})
+
+describe('rehearse-0037-0045.sh: held drafts derived from the current Staging order', () => {
+  const sh = readFileSync(new URL('../scripts/staging/rehearse-0037-0045.sh', import.meta.url), 'utf8')
+  it('no fixed held list: every check uses held_after (ORDER then STAGING_ONLY of apply-migrations.sh)', () => {
+    expect(sh).toContain("ORDER_ALL=$(sed -n -e '/^ORDER=(/,/^)/p' -e '/^STAGING_ONLY=(/,/^)/p' \"$root/scripts/staging/apply-migrations.sh\"")
+    expect(sh.match(/held_after /g)?.length).toBe(3)
+    expect(sh).not.toMatch(/\^Held \(draft not approved\.\*\): 0037/)
+    expect(sh, 'the 0045 step is checked too (later drafts held)').not.toContain('[[ ${#rest[@]} -gt 0 ]]')
   })
 })

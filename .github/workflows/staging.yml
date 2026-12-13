@@ -93,15 +93,18 @@ permissions:
 jobs:
   staging:
     concurrency: staging
-    # Label runs: only the exact label, and never from forks (no secrets there).
+    # Only the repository OWNER starts this workflow (label or manual run): a collaborator who can add labels
+    # cannot apply a migration. Label runs: only the exact label, and never from forks (no secrets there).
+    # The first step checks the owner again from the event; github.triggering_actor also refuses a re-run by anyone else.
     if: >-
+      github.triggering_actor == github.repository_owner && github.event.sender.login == github.repository_owner && (
       github.event_name == 'workflow_dispatch' ||
       ((github.event.label.name == 'staging:run' || github.event.label.name == 'staging:check' ||
         github.event.label.name == 'staging:preview' || github.event.label.name == 'staging:migrate' ||
         github.event.label.name == 'staging:migrate-modules' || github.event.label.name == 'staging:migrate-0036' ||
         github.event.label.name == 'staging:migrate-0037' || github.event.label.name == 'staging:migrate-0038' || github.event.label.name == 'staging:migrate-0039' || github.event.label.name == 'staging:migrate-0040' || github.event.label.name == 'staging:migrate-0041' || github.event.label.name == 'staging:migrate-0042' || github.event.label.name == 'staging:migrate-0043' || github.event.label.name == 'staging:migrate-0044' || github.event.label.name == 'staging:migrate-0045' ||
         github.event.label.name == 'staging:migrate-0046' || github.event.label.name == 'staging:migrate-0047' || github.event.label.name == 'staging:migrate-0048' || github.event.label.name == 'staging:migrate-0049' || github.event.label.name == 'staging:migrate-0050' || github.event.label.name == 'staging:migrate-0051' || github.event.label.name == 'staging:migrate-0052' || github.event.label.name == 'staging:migrate-0053' || github.event.label.name == 'staging:migrate-0054') &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -140,6 +143,17 @@ jobs:
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID || 'prj_hk9DvqsNN5M2OJA2jqm1IHw2lqAW' }}
       VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID || 'team_zY0NJlHyXWCFrO080or2mu5h' }}
     steps:
+      - name: "Guard: only the repository owner starts or re-runs this workflow"
+        env:
+          EVENT: ${{ github.event_name }}
+          SENDER: ${{ github.event.sender.login }}
+          TRIGGERING: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: .
+        run: |
+          [ -n "$OWNER" ] && [ "$TRIGGERING" = "$OWNER" ] || { echo "ERROR: only the repository owner can start or re-run this workflow"; exit 1; }
+          [ "$EVENT" = schedule ] || [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start this workflow"; exit 1; }
+          echo "OK: started by the repository owner"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -267,6 +281,14 @@ jobs:
             held="$(grep '^Held' <<<"$plan" | sed 's/^Held[^:]*: //')"
             [ "$held" = "$SINGLE_LATER" ] || { echo "STOP: held drafts are '$held', expected '$SINGLE_LATER'; nothing applied"; exit 1; }
             echo "OK: dry run lists exactly $SINGLE_DRAFT"
+            # business row counts before the apply: read-only, kept in the runner's temp dir (never printed,
+            # never uploaded); 1·verify compares them after the step and prints only PASS / FAIL
+            ( source scripts/staging/verify-lib.sh
+              strict_staging_url "$STAGING_DB_URL" "$PINNED_STAGING_REF" "$PINNED_PRODUCTION_REF" >/dev/null || exit 1
+              ro() { PGOPTIONS='-c default_transaction_read_only=on' PGCONNECT_TIMEOUT=15 psql "$STAGING_DB_URL" -X -q -tA -v ON_ERROR_STOP=1 "$@"; }
+              umask 077; business_counts > "$RUNNER_TEMP/ba-counts-before" ) && [ -s "$RUNNER_TEMP/ba-counts-before" ] \
+              || { echo "STOP: cannot read the business row counts before the apply; nothing applied"; exit 1; }
+            echo "OK: business row counts recorded before the apply (compared after it, not printed)"
           fi
           echo "== Apply"
           bash scripts/staging/apply-migrations.sh
@@ -294,7 +316,8 @@ jobs:
             EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" bash scripts/staging/verify-0036.sh
           elif [ "$SINGLE_RUN" = true ]; then
             echo "== $SINGLE_DRAFT: read-only checks of this step (permission matrix, bucket, audit grants)"
-            EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" bash scripts/staging/verify-step.sh "$SINGLE_DRAFT"
+            EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" COUNTS_BEFORE_FILE="$RUNNER_TEMP/ba-counts-before" \
+              bash scripts/staging/verify-step.sh "$SINGLE_DRAFT"
           fi
 
       - name: 2a. Stripe TEST → products, prices, Customer Portal

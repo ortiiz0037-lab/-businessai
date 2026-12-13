@@ -1,4 +1,4 @@
-# Shared checks of scripts/staging/verify-0036.sh (sourced; also sourced by the tests).
+# Shared checks of scripts/staging/verify-0036.sh, verify-step.sh and rollback-migration.sh (sourced; also by the tests).
 # No side effects when sourced: only function definitions.
 
 # strict_staging_url URL STAGING_REF PRODUCTION_REF
@@ -28,4 +28,28 @@ catalog_fp() {
   rm -f "$err"
   if [[ -z "${out//[[:space:]]/}" ]]; then echo "ERROR: catalog fingerprint is empty" >&2; return 1; fi
   sha256sum <<<"$out" | cut -c1-16
+}
+
+# Business row counts (companies, memberships, clients, documents, payments), read-only, through the
+# caller's ro(). They are COMPARED, never printed: the repository and its Actions logs are public, so a
+# log must not tell how many companies, clients, documents or payments Staging holds.
+BUSINESS_TABLES="companies memberships clients documents payments"
+business_counts() {
+  local t q=""
+  for t in $BUSINESS_TABLES; do q+="${q:+ union all }select '$t' || E'\t' || count(*) from public.$t"; done
+  ro -c "$q"
+}
+
+# compare_business_counts BEFORE_FILE — prints only PASS / FAIL (and on a difference only the table
+# names), never a number. Returns 1 when the snapshot is missing or empty, the read fails, or a count changed.
+compare_business_counts() {
+  local before="$1" now changed
+  [[ -s "$before" ]] || { echo "FAIL: business row counts: no snapshot taken before the step"; return 1; }
+  now="$(business_counts)" && [[ -n "$now" ]] || { echo "FAIL: business row counts: cannot read them after the step"; return 1; }
+  changed="$(diff <(sort "$before") <(sort <<<"$now") | grep -E '^[<>]' | cut -c3- | cut -f1 | sort -u | paste -sd' ' -)"
+  if [[ -z "$changed" && "$(grep -c . "$before")" -eq "$(wc -w <<<"$BUSINESS_TABLES")" ]]; then
+    echo "PASS: business row counts unchanged (companies, memberships, clients, documents, payments; compared, not printed)"
+  else
+    echo "FAIL: business row counts changed or incomplete for: ${changed:-snapshot}"; return 1
+  fi
 }

@@ -35,7 +35,7 @@ jobs:
       (github.event.label.name == 'staging:backup-44' || github.event.label.name == 'staging:backup-45' || github.event.label.name == 'staging:backup-46' ||
        github.event.label.name == 'staging:backup-47' || github.event.label.name == 'staging:backup-48' || github.event.label.name == 'staging:backup-49' ||
        github.event.label.name == 'staging:backup-50' || github.event.label.name == 'staging:backup-51' || github.event.label.name == 'staging:backup-52') &&
-      github.event.sender.login == github.repository_owner &&
+      github.event.sender.login == github.repository_owner && github.triggering_actor == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
@@ -50,6 +50,17 @@ jobs:
       PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm
       HAS_PASSPHRASE: ${{ secrets.STAGING_BACKUP_PASSPHRASE != '' }}
     steps:
+      - name: "Guard: only the repository owner starts or re-runs this workflow"
+        env:
+          EVENT: ${{ github.event_name }}
+          SENDER: ${{ github.event.sender.login }}
+          TRIGGERING: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: .
+        run: |
+          [ -n "$OWNER" ] && [ "$TRIGGERING" = "$OWNER" ] || { echo "ERROR: only the repository owner can start or re-run this workflow"; exit 1; }
+          [ "$EVENT" = schedule ] || [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start this workflow"; exit 1; }
+          echo "OK: started by the repository owner"
       - name: "Guard: exact label, owner only, same-repository open pull request"
         env:
           LABEL: ${{ github.event.label.name }}

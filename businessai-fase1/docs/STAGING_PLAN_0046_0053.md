@@ -116,6 +116,43 @@ posterior antes de tiempo no aplica nada (por ejemplo `staging:migrate-0046` ant
 7. Variables opcionales (no las necesita ninguna migración): `RESEND_API_KEY` + `EMAIL_FROM` (correos de 0047/0048),
    `CRON_SECRET` + programación de `/api/cron/run` (0048/0050). Ver `docs/LAUNCH_VALIDATION.md` §1.
 
+### Environment staging (propuesta evaluada, no aplicada)
+
+**Hoy:** los secretos de Staging (`STAGING_DB_URL`, la clave de servicio, los tokens de configuración, etc.) son
+secretos **de repositorio**. Cualquier workflow de cualquier rama de este repositorio puede leerlos, aunque los 14
+workflows de Staging sean solo del propietario (`docs/STAGING_STATUS.md` §8 A.4). Quien pueda subir un workflow
+nuevo a una rama podría leerlos.
+
+**Propuesta:** el mismo modelo que `production`:
+1. **El propietario** crea en *Settings → Environments* dos entornos:
+   - **`staging`**, con revisor obligatorio (el propietario). Recibe los secretos que escriben o leen datos:
+     `STAGING_DB_URL`, `STAGING_SUPABASE_SERVICE_ROLE_KEY`, `STAGING_SUPABASE_CONFIG_WRITE_TOKEN`,
+     `STAGING_BACKUP_PASSPHRASE`, `STRIPE_TEST_SECRET_KEY`, `VERCEL_TOKEN` y los demás que usan esos workflows.
+   - **`staging-read`**, sin revisor y con ramas restringidas. Recibe solo los tokens de lectura que usa la
+     comprobación semanal (`staging-auth-health.yml`), para que la ejecución programada no espere una aprobación.
+
+   Los valores se pegan de nuevo en cada entorno: GitHub no copia secretos, y nunca pasan por el chat.
+2. Los workflows declaran `environment: staging` (o `staging-read`) y tienen **un job previo sin secretos** que
+   comprueba con `gh api …/environments/staging` que el entorno existe y exige un revisor. Si no, se detiene
+   (`production-inspect.yml` ya lo hace). Ese job previo es necesario porque GitHub **crea sin protección** un
+   entorno que un workflow nombra y que no existe.
+3. Se comprueba con `staging:check` (aprobación en *Actions → Review deployments*).
+4. **El propietario** borra los secretos de repositorio equivalentes.
+
+**Qué gana:** los secretos solo llegan a un job que declara el entorno y pasa su aprobación. Un workflow ajeno ya
+no los ve, y cada ejecución con escritura exige un segundo clic del propietario, fuera de las etiquetas.
+
+**Costes y límites:**
+- Cada ejecución de `staging` (también `staging:check` y los respaldos) espera una aprobación.
+- En un repositorio de una sola persona, el propietario aprueba sus propias ejecuciones. *Prevent self-review* debe
+  quedar **desactivado**, o nadie podría aprobar.
+- La aprobación también puede darse por API con la cuenta del propietario. Por tanto, frente a una sesión que actúe
+  con esa cuenta, el control sigue siendo la autorización escrita.
+- Hasta que se cumplan los pasos 1 y 4, el cambio de workflows no aporta protección. Por eso se prepara **después**
+  de que el entorno exista, en un paso aparte.
+- La regla de ramas para eventos `pull_request` (rama de cabecera o `refs/pull/N/merge`) se debe comprobar en
+  GitHub antes de confiar en ella.
+
 ## 3. Respaldo (antes del paso 1)
 
 1. Supabase → Database → Backups: anotar la hora de la última copia y si hay PITR.
@@ -141,16 +178,18 @@ confirma el respaldo de §3 (`staging:backup-44`); la matriz (153), el primer `v
 **Resultado real (E1, 2026-12-08, Staging run #95, `47969482896`, commit 68183b1, antes de la promoción):**
 `Environment marker: staging` · `No pending migrations.` · sin `Held` ni `~ changed` · 16 políticas de Storage
 (incluidas las 3 de `Banking-evidence`) · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.` Preview aislada en
-Staging (variables propias, no compartidas con Production; `/login` 200); Auth: 27 usuarios confirmados. Stripe y
+Staging (variables propias, no compartidas con Production; `/login` 200); Auth: hay al menos un usuario confirmado (la cifra no se publica). Stripe y
 Vercel: solo plan (nada escrito).
 **Resultado real (E1, 2026-12-13, Staging run #98, `49081036996`, commit `0dfcd5e`, con 0054 aplicada):**
 `Environment marker: staging` · `No pending migrations.` · `Held: 0053_definer_helper_scope 0046_assistant_action_kinds
 0047_assistant_writes 0048_scheduler 0049_assistant_operations 0050_scheduler_controls 0051_inventory_ledger 0052_mfa`
 · 16 políticas de Storage · `verify_0014a: OK` · `DRY_RUN=1: nothing applied.` Preview aislada en Staging (`/login`
-200); Auth: 27 usuarios confirmados. Stripe y Vercel: solo plan (nada escrito).
+200); Auth: hay al menos un usuario confirmado (la cifra no se publica). Stripe y Vercel: solo plan (nada escrito).
 Cualquier `~ <migración> changed since it was applied` o una migración ≤ 0045 (o 0054) en `Pending` = **parar**.
 
-**Cada paso** (etiqueta `staging:migrate-00NN`, nunca «Run workflow» manual):
+**Cada paso** (etiqueta `staging:migrate-00NN`, nunca «Run workflow» manual). Desde 2026-12-13 `staging.yml` solo arranca
+cuando el remitente del evento es **el propietario** del repositorio (condición del job y primer paso de guarda): una
+etiqueta puesta por otra persona o por un bot no inicia nada; lo mismo para una ejecución manual.
 
 | Paso | Salida esperada del run | Registros | Comprobación adicional (verify-step) |
 |---|---|---|---|
@@ -163,7 +202,10 @@ Cualquier `~ <migración> changed since it was applied` o una migración ≤ 004
 | 0051 | ídem | 51 | `inventory_ledger_settings`, `inventory_ledger_status` |
 | 0052 | ídem | 52 | `mfa_session_status`; `ba_mfa_required` en cada tabla con `company_id` / `user_id` |
 
-En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / documentos / membresías sin cambios.
+En todos: matriz `role_permissions` = 153; recuentos de empresas / membresías / clientes / documentos / pagos sin cambios:
+el workflow los lee (solo lectura) antes de aplicar, los guarda en el directorio temporal del runner y `verify-step.sh`
+los **compara** después; el log solo muestra `PASS: business row counts unchanged` o `FAIL` con el nombre de la tabla,
+**nunca las cifras** (el repositorio y sus logs son públicos).
 
 **Entre pasos:** si una salida no coincide exactamente, **parar** y no poner la siguiente etiqueta.
 
@@ -181,7 +223,7 @@ En todos: matriz `role_permissions` = 153; recuentos de empresas / clientes / do
 |---|---|
 | Un paso falla **antes** de escribir (guardas, plan distinto) | Nada que revertir: el script se detiene sin cambios. Revisar la salida y repetir con autorización. |
 | Falla dentro de la migración | Cada borrador es una transacción (`begin … commit`): no queda nada a medias. El registro no se escribe. |
-| Aplicado, pero `verify-step` o la app fallan | **A. Rollback**, en orden inverso (`0052 → … → 0046 → 0053`), solo de lo aplicado: `psql -f supabase/rollback/00NN_rollback.sql` y luego `delete from ba_meta.applied_migrations where name = '<00NN_…>'`. Los rollbacks se niegan (sin cambiar nada) si una migración posterior sigue aplicada o si ya hay datos del módulo; en ese caso, apagar la función desde la app en lugar de revertir. |
+| Aplicado, pero `verify-step` o la app fallan | **A. Rollback** con el procedimiento de §6.1 (un paso por etiqueta, en orden inverso `0052 → … → 0046 → 0053 → 0054`, solo de lo aplicado). Los rollbacks se niegan (sin cambiar nada) si una migración posterior sigue registrada o si ya hay datos del módulo; en ese caso, apagar la función desde la app en lugar de revertir. **Nunca** `psql -f` a mano seguido de un `delete` aparte: si el segundo paso falla, el registro queda desalineado. |
 | Daño mayor o datos afectados | **B. Restaurar** el volcado del §3 en una base vacía (`pg_restore --no-owner --no-acl`), o la copia / PITR de la plataforma. |
 | 0053 rechaza algo legítimo (una pantalla muestra vacío un saldo o una existencia que el usuario sí puede ver) | Revertir solo 0053 (`0053_rollback.sql`, sin datos, inmediato) y reportar el caso; ningún otro borrador depende de 0053. |
 | Usuarios bloqueados por MFA tras 0052 | Revertir 0052 es inmediato (sin datos) y deja la app pidiendo el código, pero sin que la base de datos lo exija. Para una sola persona, tras verificar su identidad: `scripts/ops/mfa-reset.mjs` (simulación primero; `--apply --confirm`) o Supabase → Authentication → usuario → borrar su factor (`docs/MFA.md` § «Recuperación»). |
@@ -196,6 +238,41 @@ ocho retenidos otra vez; rollback fuera de orden rechazado; **recuperación B** 
 idénticos.
 
 Ejecutar: `PSQL_ADMIN="runuser -u postgres -- psql -h <socket> -p 5432 -U postgres" PG_HOST=<socket> bash scripts/staging/rehearse-0046-0053.sh`
+
+### 6.1 Procedimiento de reversión en Staging (una migración, con su registro)
+
+Script `scripts/staging/rollback-migration.sh <migración>`; en Staging solo lo arranca
+`.github/workflows/staging-rollback.yml`, y solo cuando **el propietario** del repositorio añade la etiqueta a un
+pull request abierto del propio repositorio (otro remitente, un bot, un fork o un PR cerrado no arrancan nada; un
+push tampoco).
+
+| Paso | Etiqueta (propietario) | Qué hace | Escribe |
+|---|---|---|---|
+| 1 | `staging:backup-NN` (NN = registros actuales) | Respaldo cifrado verificado por restauración (§3). Debe terminar en PASS. | No |
+| 2 | `staging:rollback-check-00NN` | Guardas + plan: proyecto fijado, nunca Production (ref, usuario, huella), marcador `staging`, la migración es *Staging-only*, su rollback es una sola transacción, está registrada **con el mismo sha256 que el archivo**, ninguna posterior del orden de Staging registrada. Imprime `registros N → N-1`. | No |
+| 3 | `staging:rollback-00NN` | Repite el paso 2 y, en **una sola transacción** (`lock_timeout 5s`): el cuerpo del rollback **y** `delete from ba_meta.applied_migrations where name = … and sha256 = …` (si no borra exactamente esa fila, excepción y nada queda). Después, comprobaciones de solo lectura. | Sí |
+
+Comprobaciones tras el paso 3 (solo PASS / FAIL, sin cifras de negocio): el registro ya no está y hay uno menos;
+`apply-migrations.sh` en simulación muestra «No pending migrations» y la migración como **primera retenida** (volver a
+aplicarla exige otra vez su etiqueta `staging:migrate-00NN`); matriz de permisos 153; los objetos propios de la
+migración ya no existen (para 0053: `helper_trusted`, `inv_on_hand` y ninguna función pública que los llame);
+recuentos de empresas, membresías, clientes, documentos y pagos **idénticos** (comparados, nunca impresos).
+Si una comprobación posterior falla, el rollback ya está confirmado: restaurar el respaldo del paso 1 (fila
+«Daño mayor»). Si falla la transacción, PostgreSQL la deshace entera: ni objetos ni registro cambian.
+
+Etiquetas: `staging:rollback-check-0046` … `0054` y `staging:rollback-0046` … `0054`. Ninguna otra.
+
+**Ensayado en local** (`scripts/staging/rehearse-rollback.sh`, 43 / 0, 2026-12-13): Staging 0001–0045 + 0054 + 0053
+con el `apply-migrations.sh` real; 15 rechazos sin ningún cambio (objetivo vacío o inválido, 0045 no es *Staging-only*,
+sin confirmación o confirmando otra, URL de Production, sin ref de Production, otro usuario, otro ref de Staging, huella
+de Production, sin marcador, 0046 no registrada, 0054 con 0053 registrada, sha256 distinto, rollback que falla
+dentro de la transacción, archivo con dos transacciones); simulación sin cambios; rollback de 0053 → registro
+idéntico al de antes de 0053 (44, mismos nombres y sha256), huella del catálogo idéntica, los 12 *helpers* y
+`pos_available` con su cuerpo anterior exacto, 0053 retenida de nuevo; reaplicación de 0053 con su aprobación
+(registro y catálogo idénticos a la primera vez); orden inverso 0053 → 0054 hasta el estado 0045 (43 registros,
+catálogo idéntico); ninguna cifra de negocio en la salida.
+
+Ejecutar: `PSQL_ADMIN="runuser -u postgres -- psql -h <socket> -p 5432 -U postgres" PG_HOST=<socket> bash scripts/staging/rehearse-rollback.sh`
 
 ## 7. Defectos encontrados al preparar el plan (corregidos y probados)
 

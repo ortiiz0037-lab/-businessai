@@ -26,7 +26,7 @@ Además:
   - `verify_0014a: OK`;
   - Storage con solo las 5 políticas del repositorio;
   - registro abierto, con confirmación de email obligatoria;
-  - 2 usuarios en Auth.
+  - usuarios en Auth presentes (la cifra no se publica).
 - **Pendientes en Staging:** «No pending migrations» y, en espera de aprobación, **0015 … 0035**.
 - **Aviso no bloqueante:** la contraseña de `STAGING_DB_URL` contiene secuencias `%XX`. Solo es correcto si la contraseña real las tiene codificadas; las migraciones de staging conectaron bien, así que lo está.
 

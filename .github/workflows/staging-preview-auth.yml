@@ -15,7 +15,11 @@ permissions:
 
 jobs:
   check:
-    if: github.event.label.name == 'staging:preview-auth-check' && github.event.pull_request.head.repo.full_name == github.repository
+    # Owner only (docs/STAGING_STATUS.md §8 A.4): the event sender AND the user who started or re-ran this run
+    # (github.triggering_actor: a collaborator re-running an owner's run is refused). Checked again in the first step.
+    if: >-
+      github.triggering_actor == github.repository_owner && github.event.sender.login == github.repository_owner && (
+      github.event.label.name == 'staging:preview-auth-check' && github.event.pull_request.head.repo.full_name == github.repository)
     concurrency: staging-preview-auth
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -30,6 +34,17 @@ jobs:
       # NEXT_PUBLIC_APP_URL of the Preview: where Supabase's emailed links must come back
       EXPECTED_LINK_HOST: staging.mybusinessai.site
     steps:
+      - name: "Guard: only the repository owner starts or re-runs this workflow"
+        env:
+          EVENT: ${{ github.event_name }}
+          SENDER: ${{ github.event.sender.login }}
+          TRIGGERING: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: .
+        run: |
+          [ -n "$OWNER" ] && [ "$TRIGGERING" = "$OWNER" ] || { echo "ERROR: only the repository owner can start or re-run this workflow"; exit 1; }
+          [ "$EVENT" = schedule ] || [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start this workflow"; exit 1; }
+          echo "OK: started by the repository owner"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
