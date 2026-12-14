@@ -5,7 +5,7 @@ import { StateChip } from '@/components/bank-nav'
 import { InventoryNav, NoInventoryAccess } from '@/components/inventory/nav'
 import { inventoryPage, productLabel, trackedProducts } from '@/lib/inventory/page'
 import { movementKind, qtyText } from '@/lib/inventory/labels'
-import { normalizeRow, suggest } from '@/lib/inventory/replenishment'
+import { lowStock } from '@/lib/inventory/replenishment'
 import { inventoryValuation } from '@/lib/inventory/valuation'
 import { NegativeStockNotice } from '@/components/inventory/valuation'
 
@@ -26,7 +26,7 @@ export default async function InventoryHome() {
     supabase.from('branches').select('id, name').eq('company_id', companyId),
   ])
   const levels = (lv ?? []) as { branch_id: string; on_hand: number; in_transit: number; avg_cost_cents: number | null }[]
-  const low = ((rp ?? []) as Record<string, unknown>[]).map((r) => suggest(normalizeRow(r))).filter((s) => s.needed)
+  const low = lowStock((rp ?? []) as Record<string, unknown>[])
   // official value: positive stock only; negative positions are an anomaly shown apart (src/lib/inventory/valuation.ts)
   const valuation = inventoryValuation(levels)
   const branchName = new Map(((br ?? []) as { id: string; name: string }[]).map((b) => [b.id, b.name]))

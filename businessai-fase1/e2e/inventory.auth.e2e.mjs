@@ -12,6 +12,10 @@
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { startStack } from './local-stack/stack.mjs'
+import { writeBarcodeY4m } from './local-stack/barcode-y4m.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const { chromium, devices } = createRequire(import.meta.url)('playwright')
@@ -23,6 +27,11 @@ const EAN = '4006381333931'
 let passed = 0, failed = 0, last = ''
 const check = (cond, label, extra = '') => { if (cond) { passed++; console.log(`PASS: ${label}`) } else { failed++; console.log(`FAIL: ${label}${extra ? ` — ${extra}` : ''} [at ${last}]`) } }
 const browser = await chromium.launch()
+// a SIMULATED camera (Chromium's fake capture device) that shows the EAN-13 of the screw: the page's real
+// camera path runs (getUserMedia → decoder → lookup); a real phone / webcam is still a manual check
+const camDir = mkdtempSync(join(tmpdir(), 'ba-cam-'))
+const camBrowser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+  `--use-file-for-fake-video-capture=${writeBarcodeY4m(join(camDir, 'ean13.y4m'), EAN)}`] })
 const consoleErrors = []
 let stack = null
 
@@ -33,8 +42,8 @@ try {
   const rpc = (email, fn, args) => api(email, `/rest/v1/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) })
   const db = async (path) => { const r = await admin(`/${path}`); return r.ok ? r.json() : [] }
 
-  async function session(email, opts = {}, locale = null) {
-    const ctx = await browser.newContext({ ...opts })
+  async function session(email, opts = {}, locale = null, b = browser) {
+    const ctx = await b.newContext({ ...opts })
     if (locale) await ctx.addCookies([{ name: 'ba_locale', value: locale, url: BASE }])
     const page = await ctx.newPage()
     page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`${email} ${page.url().replace(BASE, '')}: ${m.text()}`) })
@@ -54,6 +63,17 @@ try {
   }
   /** what a keyboard-mode scanner does: type the code into the focused field and press Enter */
   async function scan(page, code, scope = page) { const f = scope.getByTestId('scan-field').first(); await f.fill(code); await f.press('Enter'); await page.waitForTimeout(700) }
+  /** the bell in the app shell: its panel text and links */
+  const bell = async (page) => {
+    await page.goto(`${BASE}/dashboard`, { waitUntil: 'networkidle' }); last = 'bell'
+    await page.getByRole('button', { name: /Notificaciones|Notifications/ }).first().click()
+    const panel = page.getByRole('dialog', { name: /Notificaciones|Notifications/ })
+    await panel.waitFor({ timeout: 5000 })
+    return { text: await panel.innerText(), links: await panel.locator('a').evaluateAll((as) => as.map((x) => ({ href: x.getAttribute('href'), text: x.textContent ?? '' }))) }
+  }
+  const lowLines = (b) => b.links.filter((l) => /punto de reposición|reorder point/.test(l.text))
+  const replRow = async (email, branch, item) => ((await json(await rpc(email, 'inventory_replenishment_data', { target: CO, branch: null }))) ?? [])
+    .find((r) => r.branch_id === branch && r.item_id === item && r.variant_key === '00000000-0000-0000-0000-000000000000')
   const onHand = async (branch, item, variant = null) => Number((await db(`inventory_stock?branch_id=eq.${branch}&item_id=eq.${item}&variant_key=eq.${variant ?? '00000000-0000-0000-0000-000000000000'}&select=on_hand`))[0]?.on_hand ?? 0)
 
   // ---------------------------------------------------------------- setup through the same functions the app uses
@@ -99,6 +119,46 @@ try {
     check(/Camiseta/.test(await m.getByTestId('scan-result').innerText()), 'a variant barcode finds the variant')
     await scan(m, '0000000000017')
     check(await m.getByTestId('scan-result').getAttribute('data-found') === 'no' && /Código desconocido/.test(await m.getByTestId('scan-result').innerText()), 'an unknown code is reported as unknown')
+  }
+
+  // ---------------------------------------------------------------- scanner burst outside the field (HID keyboard mode)
+  {
+    await open(m, '/inventory/scan')
+    await m.getByTestId('scan-field').blur(); await m.locator('h1').first().click()
+    await m.keyboard.type(EAN, { delay: 5 }); await m.keyboard.press('Enter'); await m.waitForTimeout(900)
+    check(await m.getByTestId('scan-result').getAttribute('data-found') === 'yes' && /Tornillo/.test(await m.getByTestId('scan-result').innerText()),
+      'a scanner burst typed while the focus is outside the field is recognised (HID mode)')
+    await m.keyboard.type('4006381333931', { delay: 120 }); await m.keyboard.press('Enter'); await m.waitForTimeout(600)
+    check(await m.locator('section[aria-label] li').count() === 0, 'slow typing outside the field is not taken for a scan (no second lookup)')
+  }
+
+  // ---------------------------------------------------------------- camera (SIMULATED device: Chromium fake capture with an EAN-13)
+  {
+    const { ctx: cctx, page: c } = await session('member@e2e.local', { permissions: ['camera'] }, null, camBrowser)
+    await open(c, '/inventory/scan')
+    await c.getByTestId('scan-camera').click()
+    await c.getByTestId('scan-result').waitFor({ timeout: 20000 }).catch(() => {})
+    const res = c.getByTestId('scan-result')
+    check(await res.count() === 1 && await res.getAttribute('data-found') === 'yes' && /Tornillo/.test(await res.innerText()),
+      'camera (simulated device): the barcode in front of the camera finds the product')
+    const live = await c.evaluate(() => { const v = document.querySelector('video'); const s = v?.srcObject; return !!s && s.getVideoTracks().some((t) => t.readyState === 'live') })
+    await c.waitForTimeout(2500)
+    check(await c.locator('section[aria-label] li').count() === 0, 'camera: the label kept in view is not counted again and again (duplicate guard)')
+    await c.getByRole('button', { name: 'Detener cámara' }).click().catch(() => {})
+    await c.waitForTimeout(400)
+    const stopped = await c.evaluate(() => { const v = document.querySelector('video'); return !v?.srcObject || v.srcObject.getVideoTracks().every((t) => t.readyState === 'ended') })
+    check(live && stopped && await c.getByTestId('scan-camera').isVisible(), 'camera: the stream is live while scanning and released when stopped')
+    await cctx.close()
+    // no camera permission granted (plain browser, no fake device): the page says why and the field keeps working
+    const { ctx: dctx, page: d } = await session('member@e2e.local')
+    await open(d, '/inventory/scan')
+    await d.getByTestId('scan-camera').click(); await d.waitForTimeout(800)
+    const msg = await d.locator('[role="alert"]').allInnerTexts()
+    check(msg.some((t) => /Sin permiso para la cámara|La cámara no está disponible/.test(t)) && await d.getByTestId('scan-camera').isVisible(),
+      'camera without permission or device: the page says so (no stuck state)', msg.join(' | '))
+    await scan(d, EAN)
+    check(/Tornillo/.test(await d.getByTestId('scan-result').innerText()), 'camera without permission: typing / a scanner still works')
+    await dctx.close()
   }
 
   // ---------------------------------------------------------------- opening stock (admin, by scanning into the lines)
@@ -243,6 +303,71 @@ try {
     check(!/Valor \(FIFO\)/.test(mr.body), 'members see quantities, not costs')
   }
 
+  // ---------------------------------------------------------------- low-stock alerts in the bell (same rule as /inventory)
+  {
+    // the reorder rule saved above (point 10) applies to the first branch of the form; that branch is low (few screws)
+    const BN = { [SJ]: 'San Juan', [PC]: 'Ponce' }
+    const LOW = (await replRow('admin@e2e.local', SJ, TOR))?.reorder_point != null ? SJ : PC
+    const OTHER = LOW === SJ ? PC : SJ
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    const one = (branch) => new RegExp(`^1 producto está por debajo de su punto de reposición: Tornillo 1/4 \\(TOR-14\\) — ${esc(BN[branch])}$`)
+    let b = await bell(a)
+    let low = lowLines(b)
+    check(low.length === 1 && low[0].href === '/inventory/replenishment' && one(LOW).test(low[0].text.trim()),
+      `bell (admin): one low-stock notice naming the product and its branch (${BN[LOW]}), linked to replenishment`, low.map((l) => l.text).join(' | '))
+    const home = await open(a, '/inventory')
+    check(/Tornillo 1\/4/.test(await a.getByTestId('low-stock').innerText()) && /Por reponer\s*1/.test(home.body), 'the bell and the inventory home agree (same rule)')
+
+    // the other branch: a sale crosses its reorder point → the alert appears for that branch too
+    let ot = await replRow('admin@e2e.local', OTHER, TOR)
+    if (!ot || Number(ot.available) < 2) {
+      await rpc('admin@e2e.local', 'inventory_move', { target: CO, branch: OTHER, location: null, p_kind: 'customer_return', lines: [{ item: TOR, qty: '5' }], reason: 'e2e', doc: null, idem: 'e2e-low-ot-ret1' })
+      ot = await replRow('admin@e2e.local', OTHER, TOR)
+    }
+    const projected = Number(ot.available) + Number(ot.in_transit) + Number(ot.on_order)
+    check((await rpc('admin@e2e.local', 'inventory_item_settings_save', { target: CO, branch: OTHER, item: TOR, variant: null, p_min: null, p_max: null, p_reorder_point: projected - 1, p_reorder_qty: 5, p_vendor: null, p_lead_days: null })).status < 300,
+      `setup: ${BN[OTHER]} reorder point just under its stock (${projected - 1})`)
+    b = await bell(a)
+    check(lowLines(b).length === 1 && !lowLines(b)[0].text.includes(BN[OTHER]), `bell: ${BN[OTHER]} is not alerted while it is above its reorder point`)
+    check((await rpc('admin@e2e.local', 'inventory_move', { target: CO, branch: OTHER, location: null, p_kind: 'sale', lines: [{ item: TOR, qty: '1' }], reason: 'e2e', doc: null, idem: 'e2e-low-ot-sale1' })).status < 300, `a sale in ${BN[OTHER]}`)
+    b = await bell(a); low = lowLines(b)
+    check(low.length === 1 && /^2 productos están por debajo de su punto de reposición: /.test(low[0].text.trim()) && low[0].text.includes('Tornillo 1/4 (TOR-14) — Ponce') && low[0].text.includes('Tornillo 1/4 (TOR-14) — San Juan'),
+      'bell: the sale makes the other branch alert too — the same product in two branches, each named', low.map((l) => l.text).join(' | '))
+    const again = await bell(a)
+    check(lowLines(again).length === 1 && lowLines(again)[0].text === low[0].text, 'no duplicates: one notice, the same after reloading')
+
+    // the member (inventory.view) sees it; the database function answers the member through the API as well
+    b = await bell(m)
+    check(lowLines(b).length === 1 && /^2 productos/.test(lowLines(b)[0].text.trim()), 'bell (member with inventory.view): the same alert')
+    const mrows = await json(await rpc('member@e2e.local', 'inventory_replenishment_data', { target: CO, branch: null }))
+    check(Array.isArray(mrows) && mrows.some((r) => r.item_id === TOR), 'API (member with inventory.view): the stock data is readable')
+
+    // another company: neither in the bell nor through the API
+    const { ctx: octx, page: o } = await session('other@e2e.local')
+    b = await bell(o)
+    check(lowLines(b).length === 0 && !/Tornillo/.test(b.text), 'bell (another company): none of company A’s low stock')
+    const orows = await json(await rpc('other@e2e.local', 'inventory_replenishment_data', { target: CO, branch: null }))
+    check(Array.isArray(orows) && orows.length === 0, 'API (another company): inventory_replenishment_data returns nothing', JSON.stringify(orows)?.slice(0, 120))
+    const olev = await json(await rpc('other@e2e.local', 'inventory_levels', { target: CO, branch: null }))
+    check(Array.isArray(olev) && olev.length === 0, 'API (another company): inventory_levels returns nothing')
+    await octx.close()
+
+    // a role WITHOUT inventory.view (local test data only: the member role loses it for a moment, then gets it back)
+    const rp = (q, init) => admin(`/role_permissions${q}`, init)
+    check((await rp('?role=eq.member&permission_key=eq.inventory.view', { method: 'DELETE' })).status < 300, 'setup: the member role without inventory.view')
+    b = await bell(m)
+    check(lowLines(b).length === 0 && !/Tornillo/.test(b.text), 'bell (no inventory.view): no low-stock notice')
+    const nrows = await json(await rpc('member@e2e.local', 'inventory_replenishment_data', { target: CO, branch: null }))
+    check(Array.isArray(nrows) && nrows.length === 0, 'API (no inventory.view): inventory_replenishment_data returns nothing', JSON.stringify(nrows)?.slice(0, 120))
+    const nlev = await json(await rpc('member@e2e.local', 'inventory_levels', { target: CO, branch: null }))
+    check(Array.isArray(nlev) && nlev.length === 0, 'API (no inventory.view): inventory_levels returns nothing')
+    const nset = await json(await api('member@e2e.local', `/rest/v1/inventory_item_settings?company_id=eq.${CO}&select=item_id`))
+    check(Array.isArray(nset) && nset.length === 0, 'API (no inventory.view): the reorder rules are not readable either')
+    check((await rp('', { method: 'POST', body: JSON.stringify({ role: 'member', permission_key: 'inventory.view' }) })).status < 300, 'teardown: inventory.view back for the member role')
+    b = await bell(m)
+    check(lowLines(b).length === 1, 'bell: the member sees the alert again with the permission back')
+  }
+
   // ---------------------------------------------------------------- branch scope and isolation
   {
     await admin('/branch_members', { method: 'POST', body: JSON.stringify({ company_id: CO, branch_id: SJ, user_id: 'e1000000-0000-4000-8000-000000000003' }) })
@@ -250,11 +375,27 @@ try {
     check(!/Ponce/.test(await m.getByTestId('stock-table').innerText()), 'a member assigned to San Juan does not see Ponce stock')
     const deny = await json(await rpc('member@e2e.local', 'inventory_move', { target: CO, branch: PC, location: null, p_kind: 'sale', lines: [{ item: TOR, qty: '1' }], reason: null, doc: null, idem: 'e2e-scope-0001' }))
     check(/BRANCH_FORBIDDEN/.test(JSON.stringify(deny)), 'nor move it')
+    const mb = lowLines(await bell(m))
+    check(mb.length === 1 && /^1 producto está por debajo de su punto de reposición: Tornillo 1\/4 \(TOR-14\) — San Juan$/.test(mb[0].text.trim()),
+      'bell (member assigned to San Juan): only the San Juan alert, not Ponce', mb.map((l) => l.text).join(' | '))
     check((await json(await api('other@e2e.local', `/rest/v1/inventory_movements?company_id=eq.${CO}&select=id`)))?.length === 0, 'isolation: another company sees no movements')
     check(/FORBIDDEN/.test(JSON.stringify(await json(await rpc('other@e2e.local', 'inventory_move', { target: CO, branch: SJ, location: null, p_kind: 'sale', lines: [{ item: TOR, qty: '1' }], reason: null, doc: null, idem: 'e2e-other-0001' })))),
       'nor moves its stock')
     check((await json(await rpc('admin@e2e.local', 'inventory_verify', { target: CO })))?.length === 0, 'stock equals the ledger after everything')
     void r
+  }
+
+  // ---------------------------------------------------------------- back to normal: the alerts go away by themselves
+  {
+    check((await rpc('admin@e2e.local', 'inventory_move', { target: CO, branch: SJ, location: null, p_kind: 'customer_return', lines: [{ item: TOR, qty: '20' }], reason: 'e2e', doc: null, idem: 'e2e-low-sj-ret1' })).status < 300, 'San Juan restocked above its reorder point')
+    let low = lowLines(await bell(a))
+    check(low.length === 1 && /^1 producto está por debajo de su punto de reposición: Tornillo 1\/4 \(TOR-14\) — Ponce$/.test(low[0].text.trim()), 'bell: San Juan is gone, only Ponce remains', low.map((l) => l.text).join(' | '))
+    check(lowLines(await bell(m)).length === 0, 'bell (member of San Juan): nothing left for their branch')
+    check((await rpc('admin@e2e.local', 'inventory_move', { target: CO, branch: PC, location: null, p_kind: 'customer_return', lines: [{ item: TOR, qty: '20' }], reason: 'e2e', doc: null, idem: 'e2e-low-pc-ret2' })).status < 300, 'Ponce restocked above its reorder point')
+    low = lowLines(await bell(a))
+    check(low.length === 0, 'bell: no low-stock notice once every position is back to normal', low.map((l) => l.text).join(' | '))
+    check(/Nada por debajo del punto de reposición/.test((await open(a, '/inventory')).body), 'the inventory home agrees: nothing below its reorder point')
+    check((await json(await rpc('admin@e2e.local', 'inventory_verify', { target: CO })))?.length === 0, 'stock still equals the ledger')
   }
   await mctx.close(); await actx.close()
 
@@ -283,6 +424,8 @@ try {
   if (stack) console.log(stack.logs.next.slice(-3000))
 } finally {
   await browser.close()
+  await camBrowser.close().catch(() => {})
+  rmSync(camDir, { recursive: true, force: true })
   await stack?.stop()
   console.log(`\nResult: ${passed} passed, ${failed} failed`)
   process.exit(failed ? 1 : 0)

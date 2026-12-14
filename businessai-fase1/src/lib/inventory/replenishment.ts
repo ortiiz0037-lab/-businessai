@@ -73,6 +73,28 @@ export function suggest(r: ReplenishmentRow, today = new Date()): Suggestion {
   return { row: r, projected, trigger, needed, qty, basis, daily, daysOfCover, reasons }
 }
 
+/** the identity of one stock position: branch + product + variant */
+export const positionKey = (r: Pick<ReplenishmentRow, 'branch_id' | 'item_id' | 'variant_key'>) => `${r.branch_id}|${r.item_id}|${r.variant_key}`
+
+/**
+ * Low stock: the positions that need a reorder by suggest() — the ONE rule behind the inventory home, the stock
+ * page, the replenishment page, the assistant and the bell. Each branch + product + variant is counted once
+ * (a repeated row never doubles an alert); most urgent first (furthest below its trigger), then by key.
+ */
+export function lowStock(rows: Record<string, unknown>[], today = new Date()): Suggestion[] {
+  const seen = new Set<string>()
+  const out: Suggestion[] = []
+  for (const r of rows) {
+    const s = suggest(normalizeRow(r), today)
+    const k = positionKey(s.row)
+    if (!s.needed || seen.has(k)) continue
+    seen.add(k)
+    out.push(s)
+  }
+  const gap = (s: Suggestion) => s.row.available + s.row.in_transit + s.row.on_order - (s.trigger ?? 0)
+  return out.sort((a, b) => gap(a) - gap(b) || positionKey(a.row).localeCompare(positionKey(b.row)))
+}
+
 /** Groups the chosen suggestions by vendor and branch: one draft purchase order each. */
 export function groupForOrders(items: { vendor: string | null; branch: string; item: string; variant: string | null; qty: number; unit_cost: number | null }[]) {
   const groups = new Map<string, typeof items>()

@@ -6,7 +6,7 @@ import { StateChip } from '@/components/bank-nav'
 import { InventoryNav, NoInventoryAccess } from '@/components/inventory/nav'
 import { inventoryPage, myBranches, productCode, productLabel, trackedProducts } from '@/lib/inventory/page'
 import { inventoryMessage, qtyText, ZERO_KEY } from '@/lib/inventory/labels'
-import { normalizeRow, suggest } from '@/lib/inventory/replenishment'
+import { lowStock, positionKey } from '@/lib/inventory/replenishment'
 
 export const dynamic = 'force-dynamic'
 type Level = { branch_id: string; item_id: string; variant_key: string; on_hand: number; reserved: number; committed: number; available: number; in_transit: number; on_order: number; last_movement_at: string | null }
@@ -23,11 +23,11 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
     fetchAllPages((a, b) => supabase.rpc('inventory_levels', { target: companyId, branch }).order('branch_id').order('item_id').order('variant_key').range(a, b)).then(complete),
     fetchAllPages((a, b) => supabase.rpc('inventory_replenishment_data', { target: companyId, branch }).order('branch_id').order('item_id').order('variant_key').range(a, b)).then(complete),
   ])
-  const lowKeys = new Set(((rp ?? []) as Record<string, unknown>[]).map((r) => suggest(normalizeRow(r))).filter((s) => s.needed).map((s) => `${s.row.branch_id}|${s.row.item_id}|${s.row.variant_key}`))
+  const lowKeys = new Set(lowStock((rp ?? []) as Record<string, unknown>[]).map((s) => positionKey(s.row)))
   const q = (sp.q ?? '').trim().toLowerCase()
   let rows = (lv ?? []) as Level[]
   if (q) rows = rows.filter((r) => `${productLabel(products, r.item_id, r.variant_key)} ${productCode(products, r.item_id, r.variant_key)}`.toLowerCase().includes(q))
-  if (sp.low === '1') rows = rows.filter((r) => lowKeys.has(`${r.branch_id}|${r.item_id}|${r.variant_key}`))
+  if (sp.low === '1') rows = rows.filter((r) => lowKeys.has(positionKey(r)))
   rows.sort((a, b) => productLabel(products, a.item_id, a.variant_key).localeCompare(productLabel(products, b.item_id, b.variant_key)))
   const bname = new Map(branches.map((b) => [b.id, b.name]))
   const done: Record<string, string> = { rules: tr('Reglas guardadas.', 'Rules saved.') }

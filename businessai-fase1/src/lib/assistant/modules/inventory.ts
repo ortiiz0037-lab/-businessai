@@ -6,35 +6,16 @@
  */
 import { z } from 'zod'
 import { complete, fetchAllPages } from '@/lib/supabase/paged'
-import { normalizeRow, suggest } from '@/lib/inventory/replenishment'
+import { lowStock } from '@/lib/inventory/replenishment'
 import { inventoryValuation } from '@/lib/inventory/valuation'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { inventoryNames } from '@/lib/inventory/names'
 import { def, uuid, limit, cap, money, qty, dbFail, term, out } from '@/lib/assistant/kit'
 
-const NO_VARIANT = '00000000-0000-0000-0000-000000000000'
 type Level = { branch_id: string; item_id: string; variant_key: string; on_hand: number | string; reserved: number | string; committed: number | string; available: number | string;
   in_transit: number | string; on_order: number | string; avg_cost_cents: number | string | null; last_movement_at: string | null }
 
-/** Names of the branches and products in the rows (RLS applies: only what the user may read). */
-export async function inventoryNames(supabase: SupabaseClient, companyId: string, rows: { branch_id: string; item_id: string; variant_key: string }[]) {
-  const items = [...new Set(rows.map((r) => r.item_id))].slice(0, 100)
-  const variants = [...new Set(rows.map((r) => r.variant_key).filter((v) => v !== NO_VARIANT))].slice(0, 100)
-  const [b, i, v] = await Promise.all([
-    supabase.from('branches').select('id, name').eq('company_id', companyId),
-    items.length ? supabase.from('catalog_items').select('id, code, name, unit').eq('company_id', companyId).in('id', items) : Promise.resolve({ data: [] }),
-    variants.length ? supabase.from('catalog_variants').select('id, sku').eq('company_id', companyId).in('id', variants) : Promise.resolve({ data: [] }),
-  ])
-  const branch = new Map(((b.data ?? []) as { id: string; name: string }[]).map((x) => [x.id, x.name]))
-  const item = new Map(((i.data ?? []) as { id: string; code: string; name: string; unit: string }[]).map((x) => [x.id, x]))
-  const sku = new Map(((v.data ?? []) as { id: string; sku: string }[]).map((x) => [x.id, x.sku]))
-  return {
-    branch: (id: string) => branch.get(id) ?? null,
-    product: (id: string, variant: string) => {
-      const it = item.get(id)
-      return { product: it ? it.name : null, code: variant !== NO_VARIANT ? sku.get(variant) ?? it?.code ?? null : it?.code ?? null, unit: it?.unit ?? null }
-    },
-  }
-}
+export { inventoryNames } from '@/lib/inventory/names'
 
 /** products a stock search considers at most (list_stock_levels) */
 export const SEARCH_CAP = 100
@@ -58,7 +39,7 @@ export const inventoryStatus = def({
     // the OFFICIAL value of /inventory and /inventory/reports (positive stock only; negative positions apart)
     const v = inventoryValuation(rows)
     const withCost = ctx.access.perms['inventory.approve'] && v.valueCents !== null
-    const needs = ((rp.data ?? []) as Record<string, unknown>[]).map((r) => suggest(normalizeRow(r), new Date(`${ctx.today}T12:00:00-04:00`))).filter((s) => s.needed)
+    const needs = lowStock((rp.data ?? []) as Record<string, unknown>[], new Date(`${ctx.today}T12:00:00-04:00`))
     const shown = needs.sort((a, b) => a.row.available - b.row.available).slice(0, cap(input.limit, 10))
     const names = await inventoryNames(ctx.supabase, ctx.companyId, shown.map((s) => s.row))
     return out({
