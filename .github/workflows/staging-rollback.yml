@@ -1,0 +1,109 @@
+name: Staging rollback (one migration)
+
+# Rolls back ONE Staging-only migration (0054, 0053, 0046 … 0052) on the STAGING database (pinned project) and
+# removes its record from ba_meta.applied_migrations in the same transaction: businessai-fase1/scripts/staging/
+# rollback-migration.sh. Never touches Production, Stripe, Vercel, users or keys.
+#
+# Started ONLY when the repository OWNER adds one of these labels to an open pull request of this repository:
+#   staging:rollback-check-00NN  read-only: every guard and the plan, nothing written (DRY_RUN=1);
+#   staging:rollback-00NN        writes: the rollback + the record, one transaction, then read-only checks.
+# NN: 46 … 54. Strict reverse order: the script refuses when a later migration of the Staging order is recorded.
+# Any other label, sender, fork or closed pull request starts nothing. A push never starts it.
+# Before staging:rollback-00NN, take the backup staging:backup-NN (its run must be PASS): docs/STAGING_PLAN_0046_0053.md §6.
+#
+# This repository is PUBLIC: the log shows only PASS / FAIL lines, the migration names and the record count —
+# never a number of companies, clients, documents or payments.
+on:
+  pull_request:
+    types: [labeled]
+
+# Concurrency is on the job (shared group "staging" with every Staging workflow), not the workflow.
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    concurrency: staging
+    # Exact labels only, added by the owner, on an open pull request whose head is this repository
+    # (a fork never receives secrets). The first step checks the same things again from the event.
+    if: >-
+      github.repository == 'ortiiz0037-lab/-businessai' &&
+      (github.event.label.name == 'staging:rollback-check-0046' || github.event.label.name == 'staging:rollback-check-0047' ||
+       github.event.label.name == 'staging:rollback-check-0048' || github.event.label.name == 'staging:rollback-check-0049' ||
+       github.event.label.name == 'staging:rollback-check-0050' || github.event.label.name == 'staging:rollback-check-0051' ||
+       github.event.label.name == 'staging:rollback-check-0052' || github.event.label.name == 'staging:rollback-check-0053' ||
+       github.event.label.name == 'staging:rollback-check-0054' ||
+       github.event.label.name == 'staging:rollback-0046' || github.event.label.name == 'staging:rollback-0047' ||
+       github.event.label.name == 'staging:rollback-0048' || github.event.label.name == 'staging:rollback-0049' ||
+       github.event.label.name == 'staging:rollback-0050' || github.event.label.name == 'staging:rollback-0051' ||
+       github.event.label.name == 'staging:rollback-0052' || github.event.label.name == 'staging:rollback-0053' ||
+       github.event.label.name == 'staging:rollback-0054') &&
+      github.event.sender.login == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: businessai-fase1
+    env:
+      STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+      PRODUCTION_PROJECT_REF: ${{ vars.PRODUCTION_PROJECT_REF }}
+      PINNED_STAGING_REF: wbfpvxptoujgvflljasc
+      PINNED_PRODUCTION_REF: rugqcumiuqrjbfwpuslm
+    steps:
+      - name: "Guard: only the repository owner starts or re-runs this workflow"
+        env:
+          EVENT: ${{ github.event_name }}
+          SENDER: ${{ github.event.sender.login }}
+          TRIGGERING: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        working-directory: .
+        run: |
+          [ -n "$OWNER" ] && [ "$TRIGGERING" = "$OWNER" ] || { echo "ERROR: only the repository owner can start or re-run this workflow"; exit 1; }
+          [ "$EVENT" = schedule ] || [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start this workflow"; exit 1; }
+          echo "OK: started by the repository owner"
+      - name: "Guard: exact label, owner only, same-repository open pull request"
+        env:
+          LABEL: ${{ github.event.label.name }}
+          SENDER: ${{ github.event.sender.login }}
+          OWNER: ${{ github.repository_owner }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PR_STATE: ${{ github.event.pull_request.state }}
+        working-directory: .
+        run: |
+          [[ "$LABEL" =~ ^staging:rollback(-check)?-(004[6-9]|005[0-4])$ ]] || { echo "ERROR: unexpected label (expected staging:rollback[-check]-0046 … 0054)"; exit 1; }
+          mode=apply; [ -n "${BASH_REMATCH[1]}" ] && mode=check
+          num="${BASH_REMATCH[2]}"
+          [ "$SENDER" = "$OWNER" ] || { echo "ERROR: only the repository owner can start a rollback"; exit 1; }
+          [ "$HEAD_REPO" = "$REPO" ] || { echo "ERROR: the pull request does not come from this repository"; exit 1; }
+          [ "$PR_STATE" = open ] || { echo "ERROR: the pull request is not open"; exit 1; }
+          { echo "ROLLBACK_MODE=$mode"; echo "ROLLBACK_NUM=$num"; } >> "$GITHUB_ENV"
+          echo "OK: label $LABEL by the owner; mode $mode, migration $num"
+      - uses: actions/checkout@v4
+      - name: "Guard: pinned staging project, never production; target is a Staging-only migration"
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: |
+          [ "$STAGING_PROJECT_REF" = "$PINNED_STAGING_REF" ] || { echo "ERROR: STAGING_PROJECT_REF is not the pinned businessai-staging ref"; exit 1; }
+          [ "$PRODUCTION_PROJECT_REF" = "$PINNED_PRODUCTION_REF" ] || { echo "ERROR: PRODUCTION_PROJECT_REF is not the pinned production ref"; exit 1; }
+          [ -n "$STAGING_DB_URL" ] || { echo "ERROR: secret STAGING_DB_URL missing"; exit 1; }
+          target="$(sed -n '/^STAGING_ONLY=(/,/^)/p' scripts/staging/apply-migrations.sh | grep -oE "^ +${ROLLBACK_NUM}_[a-z0-9_]+" | tr -d ' ')"
+          [ "$(wc -l <<<"$target")" = 1 ] && [ -n "$target" ] || { echo "ERROR: $ROLLBACK_NUM is not exactly one Staging-only migration"; exit 1; }
+          echo "ROLLBACK_TARGET=$target" >> "$GITHUB_ENV"
+          echo "OK: target $PINNED_STAGING_REF (staging); production $PINNED_PRODUCTION_REF refused; migration $target"
+      - name: "Rollback plan (read-only: guards, record, reverse order)"
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: |
+          EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" DRY_RUN=1 \
+            bash scripts/staging/rollback-migration.sh "$ROLLBACK_TARGET"
+      - name: "Rollback (one transaction) + read-only checks"
+        if: env.ROLLBACK_MODE == 'apply'
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: |
+          EXPECT_STAGING_REF="$PINNED_STAGING_REF" PRODUCTION_PROJECT_REF="$PINNED_PRODUCTION_REF" CONFIRM_ROLLBACK="$ROLLBACK_TARGET" \
+            bash scripts/staging/rollback-migration.sh "$ROLLBACK_TARGET"
