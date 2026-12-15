@@ -299,12 +299,51 @@ export async function retrySyncEvent(formData: FormData) {
   if (error) fail(back, error)
   refresh(); go(back, { done: 'retry' })
 }
+/**
+ * Disconnect. A Square connection is first REVOKED at Square (the merchant's grant to this app: access and refresh
+ * tokens) and only then deleted here; if Square does not confirm the revocation nothing changes and the screen
+ * offers to disconnect without revoking (the merchant then revokes it from the Square dashboard).
+ */
 export async function disconnectIntegration(formData: FormData) {
   const back = backTo(formData, '/pos/integrations')
   const { supabase } = await company()
-  const { error } = await supabase.rpc('pos_integration_disconnect', { integration: uuidOr(text(formData, 'integration_id')) })
+  const id = uuidOr(text(formData, 'integration_id'))
+  const force = text(formData, 'force') === '1'
+  const { data: it } = id ? await supabase.from('pos_integrations').select('provider, status').eq('id', id).maybeSingle() : { data: null }
+  let revoked = false
+  if (it?.provider === 'square' && it.status !== 'disconnected' && !force) {
+    const { readPosConfig } = await import('@/lib/pos/config')
+    const { PosSync } = await import('@/lib/pos/sync')
+    const cfg = readPosConfig()
+    revoked = cfg.core ? await new PosSync(supabase, cfg).revokeSquare(id!).catch(() => false) : false
+    if (!revoked) go(back, { error: 'pos_revoke_failed', revoke: id! })
+  }
+  const { error } = await supabase.rpc('pos_integration_disconnect', { integration: id })
   if (error) fail(back, error)
-  refresh(); go(back, { done: 'disconnected' })
+  refresh(); go(back, { done: revoked ? 'disconnected_revoked' : 'disconnected', revoke: '' })
+}
+/** Square now: sales since the cursor (with returns and refunds) and the payouts of the last 35 days (pos.manage; read only at Square) */
+export async function syncSquareNow(formData: FormData) {
+  const back = backTo(formData, '/pos/integrations')
+  const { supabase } = await company()
+  const id = uuidOr(text(formData, 'integration_id'))
+  const { readPosConfig } = await import('@/lib/pos/config')
+  const { PosSync } = await import('@/lib/pos/sync')
+  const cfg = readPosConfig()
+  if (!id || cfg.square.configured !== true || !cfg.core) go(back, { error: 'not_configured' })
+  const sync = new PosSync(supabase, cfg)
+  const ctx = await sync.context(id!)
+  if (!ctx || ctx.provider !== 'square') go(back, { error: 'forbidden' })
+  const locs = Object.keys(ctx!.locations ?? {})
+  let result: { done: string; counts: string } | { error: string }
+  try {
+    const p = await sync.pollSquare(id!, locs, ctx!.cursor ?? null)
+    const st = await sync.syncSquarePayouts(id!, locs)
+    result = { done: 'synced', counts: `ventas ${p.sent} · liquidaciones ${st.recorded}` }
+  } catch (e) {
+    result = { error: (e as { code?: string }).code === 'login_required' ? 'login_required' : (e as Error).message === 'DB' ? 'save' : 'provider_unreachable' }
+  }
+  refresh(); go(back, result)
 }
 export async function issueBridgeToken(integration: string) {
   const { supabase } = await company()

@@ -37,7 +37,11 @@ const REVIEW: Record<string, L> = {
   variant_required: { es: 'Falta la variante del producto', en: 'The product variant is missing' }, currency: { es: 'Moneda distinta de USD', en: 'Currency other than USD' },
   occurred_at: { es: 'Fecha no válida', en: 'Invalid date' }, line_invalid: { es: 'Línea no válida', en: 'Invalid line' }, lines: { es: 'Sin líneas', en: 'No lines' },
   void_after_refund: { es: 'Anulada en el proveedor después de una devolución', en: 'Voided at the provider after a refund' },
-  refund_line_unknown: { es: 'Devolución de una línea desconocida', en: 'Refund of an unknown line' }, unknown_account: { es: 'Cuenta del proveedor no conectada', en: 'Provider account not connected' },
+  refund_line_unknown: { es: 'Devolución de una línea desconocida', en: 'Refund of an unknown line' },
+  // an external refund the database could not apply (kept in review, never dropped)
+  POS_LINES_INVALID: { es: 'Reembolso por importe que no se puede repartir exactamente entre las líneas: revísalo y regístralo a mano', en: 'Amount refund that cannot be split exactly over the lines: review it and record it by hand' },
+  POS_REFUND_EXCEEDS: { es: 'El reembolso supera lo que queda por devolver de la venta', en: 'The refund exceeds what is left to refund on the sale' },
+  POS_REFUND_ZERO: { es: 'Reembolso sin importe', en: 'Refund without an amount' }, state: { es: 'No es una venta cerrada (orden abierta o inexistente): ignorada', en: 'Not a closed sale (open or missing order): ignored' }, unknown_account: { es: 'Cuenta del proveedor no conectada', en: 'Provider account not connected' },
 }
 export const reviewReason = (code: string | null | undefined, locale: Locale) => (code ? pick(REVIEW, code, locale) : '—')
 
@@ -99,5 +103,13 @@ const MSG: Record<string, L> = {
   unavailable: { es: 'El punto de venta no está activado en esta base de datos (migración 0044).', en: 'The point of sale is not enabled in this database (migration 0044).' },
   save: { es: 'No se pudo guardar. Inténtalo de nuevo.', en: 'Could not save. Try again.' },
   not_configured: { es: 'La integración no está configurada en el servidor (credenciales pendientes).', en: 'The integration is not configured on the server (credentials pending).' },
+  pos_oauth_denied: { es: 'La conexión se canceló en la pantalla del proveedor.', en: 'The connection was cancelled on the provider screen.' },
+  pos_oauth_company: { es: 'La empresa activa cambió durante la conexión: vuelve a conectar desde la empresa correcta.', en: 'The active company changed during the connection: connect again from the right company.' },
+  pos_oauth_expired: { es: 'La conexión tardó demasiado: vuelve a intentarlo.', en: 'The connection took too long: try again.' },
+  pos_oauth_scopes: { es: 'El proveedor no concedió los permisos de lectura necesarios; no se guardó nada.', en: 'The provider did not grant the read permissions needed; nothing was stored.' },
+  pos_oauth_scopes_excess: { es: 'El proveedor concedió permisos de escritura que BusinessAI no usa; no se guardó nada.', en: 'The provider granted write permissions BusinessAI does not use; nothing was stored.' },
+  pos_revoke_failed: { es: 'No se pudo revocar el acceso en Square. La conexión sigue activa; reinténtalo o desconecta sin revocar y revoca el acceso desde tu panel de Square.', en: 'Access could not be revoked at Square. The connection is still active; retry, or disconnect without revoking and revoke access from your Square dashboard.' },
+  login_required: { es: 'Square rechazó la renovación del acceso: vuelve a conectar Square.', en: 'Square rejected the access renewal: connect Square again.' },
+  provider_unreachable: { es: 'No se pudo consultar al proveedor. Inténtalo de nuevo.', en: 'The provider could not be reached. Try again.' },
 }
 export const posMessage = (k: string | null | undefined, locale: Locale) => (k ? MSG[k]?.[locale] ?? MSG.save[locale] : null)

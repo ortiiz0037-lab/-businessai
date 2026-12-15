@@ -8,6 +8,10 @@
  *      pos_ingest_batch, which validates it, ignores older versions (out of order), never duplicates
  *      a sale or an outflow, and records the outcome (applied / needs_review / failed + retry time).
  *   4. recovery: pos_sync_due lists failed events whose retry time has come; they are fetched again.
+ * Square specifics: an order that is not a sale (still OPEN, or gone) is recorded as 'ignored' so it is never
+ * retried forever; a sale's refunds are sent AFTER the sale (a second record), so a refund that cannot be applied
+ * reaches the review queue instead of being dropped; payouts are recorded as settlements; a refresh token that
+ * Square rejects marks the integration 'login_required' (reconnect) instead of failing silently.
  * Webhooks are never trusted to arrive exactly once: the database is idempotent, and the recovery
  * job plus a periodic search (Square) cover missed deliveries. Nothing from a body is logged.
  */
@@ -15,7 +19,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { PosConfig } from '@/lib/pos/config'
 import { decryptPosToken } from '@/lib/pos/crypto'
 import { PosSigner } from '@/lib/pos/signer'
-import { squareAdapter, normalizeSquareOrder, normalizeSquareReturn, SquareClient, SquareError, squareRefreshToken } from '@/lib/pos/adapters/square'
+import { squareAdapter, normalizeSquareOrder, normalizeSquareReturn, SquareClient, SquareError, squareRefreshToken, squareRevokeToken, allocateRefundAmount, squareAmountRefund,
+  squarePayoutToSettlement, cents, type SquareReturn, type SquareVariation } from '@/lib/pos/adapters/square'
+import { obj, str } from '@/lib/pos/adapters/common'
 import { encryptPosToken } from '@/lib/pos/crypto'
 import { shopifyAdapter, normalizeShopifyOrder, shopifyBase, ShopifyClient, shopifyGqlToRest } from '@/lib/pos/adapters/shopify'
 import { cloverAdapter, normalizeCloverOrder, CloverClient } from '@/lib/pos/adapters/clover'
@@ -35,7 +41,22 @@ export const ADAPTERS: Record<string, PosAdapter> = { square: squareAdapter, sho
 export type WebhookResult = { status: number; body: { ok: boolean; error?: string; events?: number } }
 const MAX_BODY = 512 * 1024
 
-type Ctx = { company_id: string; provider: string; status: string; external_account_id: string | null; token_ciphertext: string | null; settings: Record<string, unknown> }
+type Ctx = { company_id: string; provider: string; status: string; external_account_id: string | null; token_ciphertext: string | null; settings: Record<string, unknown>
+  cursor?: string | null; locations?: Record<string, string> }
+type Tokens = { access: string; refresh: string | null; expiresAt: string | null }
+/** what a Square event resolves to: a sale (with its refunds), something that is not a sale (recorded as ignored), or a provider error (retried) */
+export type SquareFetch = NormalizedSale | { ignore: string } | { error: string }
+type Rec = NormalizedSale & { event_id?: string }
+/** a sale with refunds is sent as two records: the sale first, then the same sale with its refunds (carrying the event):
+ *  pos_ingest_one discards the refund outcome when it creates a sale, so a refund needing review would otherwise vanish */
+export function refundsLast(sale: NormalizedSale, eventId?: string | null): Rec[] {
+  const ev = eventId ? { event_id: eventId } : {}
+  return sale.refunds?.length ? [{ ...sale, refunds: [] }, { ...sale, ...ev }] : [{ ...sale, ...ev }]
+}
+/** the record that closes an event that is not a sale (state 'open' → outcome 'ignored'; an existing sale is left as it is) */
+export const notASale = (externalId: string, eventId: string): Rec =>
+  ({ external_id: externalId.slice(0, 200), version: '0', state: 'open', occurred_at: '', location_id: '', lines: [], payments: [], event_id: eventId })
+const DAY = 24 * 3600 * 1000
 
 export class PosSync {
   private readonly signer: PosSigner
@@ -49,45 +70,178 @@ export class PosSync {
     const { data, error } = await this.supabase.rpc('pos_integration_context', { integration, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
     return error ? null : (data as Ctx)
   }
-  private tokens(ctx: Ctx): { access: string; refresh: string | null } | null {
+  private tokens(ctx: Ctx): Tokens | null {
     if (!ctx.token_ciphertext || !this.cfg.core) return null
     try {
       const plain = decryptPosToken(ctx.token_ciphertext, this.cfg.core.tokenKeys)
-      // OAuth connections keep {access_token, refresh_token}; manual tokens are the bare string
-      if (!plain.startsWith('{')) return { access: plain, refresh: null }
-      const j = JSON.parse(plain) as { access_token?: string; refresh_token?: string | null }
-      return j.access_token ? { access: j.access_token, refresh: j.refresh_token ?? null } : null
+      // OAuth connections keep {access_token, refresh_token, expires_at}; manual tokens are the bare string
+      if (!plain.startsWith('{')) return { access: plain, refresh: null, expiresAt: null }
+      const j = JSON.parse(plain) as { access_token?: string; refresh_token?: string | null; expires_at?: string | null }
+      return j.access_token ? { access: j.access_token, refresh: j.refresh_token ?? null, expiresAt: j.expires_at ?? null } : null
     } catch { return null }
   }
   private token(ctx: Ctx): string | null { return this.tokens(ctx)?.access ?? null }
 
-  /** Square: renew an expired access token with the refresh token and store it (signed, 0045); returns the new token */
+  /** why the last renewal failed: 'auth' (Square rejected the refresh token, or there is none) or 'transient' (try again later) */
+  private renewFailure: 'auth' | 'transient' | null = null
+  /** Square: renew the access token with the refresh token and store it (signed, 0045); returns the new token */
   async renewSquare(integration: string, ctx: Ctx): Promise<string | null> {
+    this.renewFailure = null
     const t = this.tokens(ctx)
-    if (!t?.refresh || this.cfg.square.configured !== true || !this.cfg.core) return null
+    if (this.cfg.square.configured !== true || !this.cfg.core) { this.renewFailure = 'transient'; return null }
+    if (!t?.refresh) { this.renewFailure = 'auth'; return null }
     let fresh
-    try { fresh = await squareRefreshToken(this.cfg.square.oauthURL, this.cfg.square.appId, this.cfg.square.secret, t.refresh, this.fetcher) } catch { return null }
-    const enc = encryptPosToken(JSON.stringify({ access_token: fresh.accessToken, refresh_token: fresh.refreshToken }), this.cfg.core.tokenKeys)
+    try { fresh = await squareRefreshToken(this.cfg.square.oauthURL, this.cfg.square.appId, this.cfg.square.secret, t.refresh, this.fetcher) }
+    catch (e) { this.renewFailure = e instanceof SquareError && e.status >= 400 && e.status < 500 ? 'auth' : 'transient'; return null }
+    const enc = encryptPosToken(JSON.stringify({ access_token: fresh.accessToken, refresh_token: fresh.refreshToken, expires_at: fresh.expiresAt }), this.cfg.core.tokenKeys)
     const payload = JSON.stringify({ token_ciphertext: enc.ciphertext, key_version: enc.keyVersion, expires_at: fresh.expiresAt })
     const s = this.signer.token(integration, payload)
     const { error } = await this.supabase.rpc('pos_integration_token_update', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
-    if (error) return null
+    if (error) { this.renewFailure = 'transient'; return null }
     ctx.token_ciphertext = enc.ciphertext
+    if (ctx.status === 'error' || ctx.status === 'login_required') ctx.status = 'active'
     return fresh.accessToken
   }
+  /** the merchant must connect again (refresh token rejected / revoked): the integration shows 'login_required' */
+  private async loginRequired(integration: string, ctx: Ctx) {
+    ctx.status = 'login_required'
+    try { await this.ingest(integration, [], 'scheduled', 'login_required') } catch { /* the next call tries again */ }
+  }
 
-  /** a Square call with one renewal on 401 (expired token) */
+  /**
+   * A Square call. The token is renewed first when it expires within a day (Square tokens last 30 days), and
+   * once on 401; when Square rejects the refresh token the integration becomes 'login_required' and nothing is
+   * called until the merchant reconnects.
+   */
   private async withSquare<T>(integration: string | null, ctx: Ctx, call: (c: SquareClient) => Promise<T>): Promise<T> {
     if (this.cfg.square.configured !== true) throw new SquareError('not_configured', 0)
-    const token = this.token(ctx)
-    if (!token) throw new SquareError('token', 0)
+    if (ctx.status === 'login_required' || ctx.status === 'disconnected') throw new SquareError('login_required', 401)
+    const t = this.tokens(ctx)
+    if (!t) throw new SquareError('token', 0)
+    let token = t.access
+    const left = t.expiresAt ? Date.parse(t.expiresAt) - Date.now() : Infinity
+    if (integration && left < DAY) {
+      const renewed = await this.renewSquare(integration, ctx)
+      if (renewed) token = renewed
+      else if (left <= 0) {
+        if (this.renewFailure === 'auth') await this.loginRequired(integration, ctx)
+        throw new SquareError(this.renewFailure === 'auth' ? 'login_required' : 'renew_failed', 401)
+      }
+    }
     try { return await call(new SquareClient(this.cfg.square.baseURL, token, this.fetcher)) }
     catch (e) {
       if (!(e instanceof SquareError) || e.status !== 401 || !integration) throw e
       const renewed = await this.renewSquare(integration, ctx)
-      if (!renewed) throw e
-      return call(new SquareClient(this.cfg.square.baseURL, renewed, this.fetcher))
+      if (!renewed) {
+        if (this.renewFailure === 'auth') { await this.loginRequired(integration, ctx); throw new SquareError('login_required', 401) }
+        throw e
+      }
+      try { return await call(new SquareClient(this.cfg.square.baseURL, renewed, this.fetcher)) }
+      catch (e2) { if (e2 instanceof SquareError && e2.status === 401) { await this.loginRequired(integration, ctx); throw new SquareError('login_required', 401) } throw e2 }
     }
+  }
+
+  /** a return order → its source sale carrying the refund (an amount refund is allocated over the sale's lines) */
+  private async squareReturnSale(integration: string | null, ctx: Ctx, ret: SquareReturn): Promise<SquareFetch> {
+    const src = normalizeSquareOrder(await this.withSquare(integration, ctx, (c) => c.order(ret.sourceOrderId)))
+    if (!src) return { ignore: 'return_of_unknown_sale' }
+    const refund = ret.amountCents ? { ...ret.refund, lines: allocateRefundAmount(src.lines, ret.amountCents) ?? [] } : ret.refund
+    return { ...src, version: String(Math.max(Number(src.version), Number(ret.version))), refunds: [...(src.refunds ?? []), refund] }
+  }
+
+  /**
+   * One Square object of an event: an order id, or `refund:<id>` (refund events). Refunds through a return order
+   * become per-line refunds; a refund without one (an amount refunded through the Refunds API) becomes an amount
+   * refund of its order. A refund that is not COMPLETED yet is not applied (its refund.updated event brings it).
+   */
+  async fetchSquare(ctx: Ctx, objectId: string, integration: string | null): Promise<SquareFetch> {
+    if (this.cfg.square.configured !== true) return { error: 'not_configured' }
+    try {
+      if (objectId.startsWith('refund:')) {
+        const rf = await this.withSquare(integration, ctx, (c) => c.refund(objectId.slice(7)))
+        let orderId = str(rf.order_id)
+        const paymentId = str(rf.payment_id)
+        if (!orderId && paymentId) orderId = str((await this.withSquare(integration, ctx, (c) => c.payment(paymentId))).order_id)
+        if (!orderId) return { ignore: 'refund_without_order' }
+        const order = await this.withSquare(integration, ctx, (c) => c.order(orderId!))
+        const ret = normalizeSquareReturn(order)
+        if (ret) return this.squareReturnSale(integration, ctx, ret)
+        const sale = normalizeSquareOrder(order)
+        if (!sale) return { ignore: 'not_a_sale' }
+        if (rf.status !== 'COMPLETED' || cents(rf.amount_money) <= 0n) return sale
+        return { ...sale, refunds: [...(sale.refunds ?? []), squareAmountRefund(sale, { id: str(rf.id) ?? objectId.slice(7), amountCents: cents(rf.amount_money).toString(),
+          reason: str(rf.reason, 300), occurredAt: str(rf.updated_at) ?? str(rf.created_at), paymentId })] }
+      }
+      const order = await this.withSquare(integration, ctx, (c) => c.order(objectId))
+      const ret = normalizeSquareReturn(order)
+      if (ret) return this.squareReturnSale(integration, ctx, ret)
+      const sale = normalizeSquareOrder(order)
+      return sale ?? { ignore: obj(order).state === 'OPEN' ? 'open' : 'not_a_sale' }
+    } catch (e) {
+      if (e instanceof SquareError && e.status === 404) return { ignore: 'not_found' }
+      return { error: (e as Error).message.slice(0, 80) }
+    }
+  }
+  /** fetch + ingest one Square event; 'retry' leaves it for the recovery job (provider unreachable, reconnect needed) */
+  async processSquareEvent(integration: string, ctx: Ctx, objectId: string, eventId: string, trigger: 'webhook' | 'recovery'): Promise<'done' | 'retry'> {
+    if (ctx.status === 'login_required' || ctx.status === 'disconnected') return 'retry'
+    const r = await this.fetchSquare(ctx, objectId, integration)
+    if ('error' in r) return 'retry'
+    await this.ingest(integration, 'ignore' in r ? [notASale(objectId, eventId)] : refundsLast(r, eventId), trigger)
+    return 'done'
+  }
+
+  /**
+   * Square payouts → settlements (signed pos_settlement_record, idempotent per payout id; a later status — sent →
+   * paid — updates it until it is reconciled with the bank). Looks back `days` days on every mapped location.
+   */
+  async syncSquarePayouts(integration: string, locations: string[], days = 35, maxPages = 10): Promise<{ recorded: number; skipped: number }> {
+    const ctx = await this.context(integration)
+    if (!ctx || !locations.length) return { recorded: 0, skipped: 0 }
+    const begin = new Date(Date.now() - days * DAY).toISOString()
+    let recorded = 0, skipped = 0
+    for (const loc of locations.slice(0, 20)) {
+      let cursor: string | null = null
+      for (let i = 0; i < maxPages; i++) {
+        const page: { payouts?: unknown[]; cursor?: string } = await this.withSquare(integration, ctx, (c) => c.payouts(loc, begin, cursor))
+        for (const p of page.payouts ?? []) {
+          const id = str(obj(p).id)
+          if (!id) { skipped++; continue }
+          const entries = await this.withSquare(integration, ctx, (c) => c.payoutEntries(id))
+          const st = squarePayoutToSettlement(p, entries)
+          if (!st) { skipped++; continue }
+          const { consistent: _c, ...body } = st
+          void _c
+          const payload = JSON.stringify(body)
+          const s = this.signer.settle(integration, payload)
+          const { error } = await this.supabase.rpc('pos_settlement_record', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
+          if (error) throw new Error('DB')
+          recorded++
+        }
+        if (!page.cursor) break
+        cursor = page.cursor
+      }
+    }
+    return { recorded, skipped }
+  }
+
+  /** what the merchant has in Square, for mapping from lists (read only; nothing is written to Square) */
+  async squareDirectory(integration: string): Promise<{ locations: { id: string; name: string; status?: string }[]; variations: SquareVariation[] } | { error: string }> {
+    const ctx = await this.context(integration)
+    if (!ctx || ctx.provider !== 'square') return { error: 'not_found' }
+    try {
+      const [locations, variations] = await Promise.all([this.withSquare(integration, ctx, (c) => c.locations()), this.withSquare(integration, ctx, (c) => c.catalogVariations())])
+      return { locations, variations }
+    } catch (e) { return { error: e instanceof SquareError && e.code === 'login_required' ? 'login_required' : 'provider_unreachable' } }
+  }
+
+  /** revokes the merchant's grant at Square before the connection is deleted; true when nothing is left to revoke */
+  async revokeSquare(integration: string): Promise<boolean> {
+    const ctx = await this.context(integration)
+    if (!ctx || ctx.provider !== 'square' || this.cfg.square.configured !== true) return false
+    const t = this.tokens(ctx)
+    if (!t) return !ctx.token_ciphertext   // no token stored: nothing to revoke
+    return squareRevokeToken(this.cfg.square.oauthURL, this.cfg.square.appId, this.cfg.square.secret, t.access, this.fetcher)
   }
 
   /**
@@ -102,8 +256,13 @@ export class PosSync {
     let page: string | null = null, sent = 0, latest = since
     for (let i = 0; i < maxPages; i++) {
       const r: { orders?: unknown[]; cursor?: string } = await this.withSquare(integration, ctx, (c) => c.searchOrders(locations, since, page))
-      const sales = (r.orders ?? []).map((o) => normalizeSquareOrder(o)).filter((x): x is NormalizedSale => !!x)
-      for (const o of r.orders ?? []) latest = laterIso(latest, (o as { updated_at?: string }).updated_at)
+      const sales: Rec[] = []
+      for (const o of r.orders ?? []) {
+        latest = laterIso(latest, (o as { updated_at?: string }).updated_at)
+        const ret = normalizeSquareReturn(o)   // a return: its refund is applied to the original sale
+        const sale = ret ? await this.squareReturnSale(integration, ctx, ret) : normalizeSquareOrder(o)
+        if (sale && !('ignore' in sale) && !('error' in sale)) sales.push(...refundsLast(sale))
+      }
       if (sales.length) { await this.ingestWithCursor(integration, sales, latest); sent += sales.length }
       if (!r.cursor) break
       page = r.cursor
@@ -167,7 +326,7 @@ export class PosSync {
     if (!sent) await this.ingestWithCursor(integration, [], latest)
     return { sent, cursor: latest }
   }
-  private async ingestWithCursor(integration: string, sales: NormalizedSale[], cursor: string) {
+  private async ingestWithCursor(integration: string, sales: Rec[], cursor: string) {
     const payload = JSON.stringify({ trigger: 'scheduled', status: 'succeeded', cursor, sales })
     const s = this.signer.ingest(integration, payload)
     const { error } = await this.supabase.rpc('pos_ingest_batch', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
@@ -202,17 +361,8 @@ export class PosSync {
     const token = this.token(ctx)
     if (!token) return { error: 'token' }
     if (provider === 'square') {
-      if (this.cfg.square.configured !== true) return { error: 'not_configured' }
-      try {
-        const order = await this.withSquare(integration, ctx, (c) => c.order(objectId))
-        const ret = normalizeSquareReturn(order)
-        if (ret) {   // a return: the refund belongs to the original sale, sent with it
-          const src = normalizeSquareOrder(await this.withSquare(integration, ctx, (c) => c.order(ret.sourceOrderId)))
-          if (!src) return null
-          return { ...src, version: String(Math.max(Number(src.version), Number(ret.version))), refunds: [...(src.refunds ?? []), ret.refund] }
-        }
-        return normalizeSquareOrder(order)
-      } catch (e) { return { error: (e as Error).message.slice(0, 80) } }
+      const r = await this.fetchSquare(ctx, objectId, integration)
+      return 'ignore' in r ? null : r
     }
     if (provider === 'clover') {
       if (!this.cfg.clover || !ctx.external_account_id) return { error: 'not_configured' }
@@ -246,6 +396,10 @@ export async function handlePosWebhook(input: { provider: string; rawBody: strin
     if (rec.already || !rec.integration_id || rec.status !== 'received') continue
     const ctx = await sync.context(rec.integration_id)
     if (!ctx) continue
+    if (provider === 'square') {   // stays 'received' when it must be retried (the recovery job fetches it again)
+      try { await sync.processSquareEvent(rec.integration_id, ctx, ev.objectId, String(rec.event_id), 'webhook') } catch { return { status: 500, body: { ok: false, error: 'database_error' } } }
+      continue
+    }
     const sale = await sync.fetchSale(ctx, provider, ev.objectId, body, rec.integration_id)
     if (sale && 'error' in sale) continue   // stays 'received': the recovery job fetches it again
     if (!sale) continue
@@ -267,6 +421,13 @@ export async function recoverDue(supabase: SupabaseClient, cfg: PosConfig, fetch
   let applied = 0, skipped = 0
   for (const d of due) {
     if (d.provider !== 'square' && d.provider !== 'clover') { skipped++; continue }   // body-only providers: their own retries / polling
+    if (d.provider === 'square') {
+      const ctx = await sync.context(d.integration_id)
+      let r: 'done' | 'retry' = 'retry'
+      try { r = ctx ? await sync.processSquareEvent(d.integration_id, ctx, d.object_id, String(d.event_id), 'recovery') : 'retry' } catch { r = 'retry' }
+      if (r === 'done') applied++; else skipped++
+      continue
+    }
     const ctx = await sync.context(d.integration_id)
     const sale = ctx ? await sync.fetchSale(ctx, d.provider, d.object_id, undefined, d.integration_id) : null
     if (!sale || 'error' in sale) { skipped++; continue }
@@ -274,12 +435,13 @@ export async function recoverDue(supabase: SupabaseClient, cfg: PosConfig, fetch
     applied++
   }
   // periodic polling of Square (missed webhooks): every active integration from its cursor
-  let polled = 0
+  let polled = 0, settled = 0
   if (cfg.square.configured === true) {
     const a = signer.active('square')
     const { data: active } = await supabase.rpc('pos_integrations_active', { provider: 'square', key: a.key, ts: a.ts, nonce: a.nonce, mac: a.mac })
     for (const it of (active ?? []) as { integration_id: string; cursor: string | null; locations: string[] }[]) {
       try { polled += (await sync.pollSquare(it.integration_id, it.locations, it.cursor)).sent } catch { /* the integration stays as it was; next run retries */ }
+      try { settled += (await sync.syncSquarePayouts(it.integration_id, it.locations)).recorded } catch { /* next run */ }
     }
   }
   if (cfg.clover) {
@@ -303,5 +465,5 @@ export async function recoverDue(supabase: SupabaseClient, cfg: PosConfig, fetch
       try { polled += (await sync.pollLightspeed(it.integration_id, it.cursor)).sent } catch { /* retried on the next run */ }
     }
   }
-  return { ok: true as const, due: due.length, applied, skipped, polled }
+  return { ok: true as const, due: due.length, applied, skipped, polled, settled }
 }

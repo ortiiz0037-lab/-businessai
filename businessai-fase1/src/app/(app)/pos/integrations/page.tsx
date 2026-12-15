@@ -1,10 +1,12 @@
-import Link from 'next/link'
 import { fetchAllPages as selectAll, complete } from '@/lib/supabase/paged'
 import { PageHeader } from '@/components/ui/page'
 import { StateChip } from '@/components/bank-nav'
 import { NoPosAccess, PosNav, Flash } from '@/components/pos/nav'
 import { BridgeToken } from '@/components/pos/bridge-token'
-import { createBridgeIntegration, disconnectIntegration, importSalesCsv, mapItem, mapLocation, reconcileSettlement, retrySyncEvent } from '@/app/actions/pos'
+import { createBridgeIntegration, disconnectIntegration, importSalesCsv, mapItem, mapLocation, reconcileSettlement, retrySyncEvent, syncSquareNow } from '@/app/actions/pos'
+import { PosSync } from '@/lib/pos/sync'
+import { variationRows, type BarcodeRef, type CatalogRef } from '@/lib/pos/square-mapping'
+import type { SquareVariation } from '@/lib/pos/adapters/square'
 import { posBranches, posPage } from '@/lib/pos/page'
 import { posMessage, posStatus, posTone, reviewReason } from '@/lib/pos/labels'
 import { readPosConfig } from '@/lib/pos/config'
@@ -15,7 +17,8 @@ export const dynamic = 'force-dynamic'
 
 const DONE: Record<string, [string, string]> = { imported: ['Archivo importado.', 'File imported.'], import_already: ['Ese archivo ya se había importado: no se duplicó nada.', 'That file was already imported: nothing was duplicated.'],
   mapped: ['Asignación guardada.', 'Mapping saved.'], retry: ['Se reintentará.', 'It will be retried.'], disconnected: ['Integración desconectada.', 'Integration disconnected.'],
-  bridge: ['Puente creado. Genera su token.', 'Bridge created. Generate its token.'], reconciled: ['Liquidación conciliada con el banco.', 'Payout reconciled with the bank.'], square: ['Square conectado.', 'Square connected.'] }
+  bridge: ['Puente creado. Genera su token.', 'Bridge created. Generate its token.'], disconnected_revoked: ['Square desconectado y acceso revocado en Square.', 'Square disconnected and access revoked at Square.'],
+  synced: ['Sincronizado con Square.', 'Synced with Square.'], reconciled: ['Liquidación conciliada con el banco.', 'Payout reconciled with the bank.'], square: ['Square conectado.', 'Square connected.'] }
 
 /** Connected systems, research matrix, CSV import, the review queue, settlements and the bridge. */
 export default async function PosIntegrations({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -25,7 +28,7 @@ export default async function PosIntegrations({ searchParams }: { searchParams: 
   const cfg = readPosConfig()
   const branches = access.manage ? await posBranches(supabase, companyId) : []
   const [{ data: ints }, { data: maps }, { data: events }, { data: runs }, { data: stl }, { data: items }, { data: lines }] = access.manage ? await Promise.all([
-    supabase.from('pos_integrations').select('id, provider, environment, display_name, external_account_id, status, last_sync_at, error_code').eq('company_id', companyId).order('created_at'),
+    supabase.from('pos_integrations').select('id, provider, environment, display_name, external_account_id, status, last_sync_at, error_code, settings').eq('company_id', companyId).order('created_at'),
     supabase.from('pos_location_maps').select('integration_id, external_location_id, branch_id').eq('company_id', companyId),
     supabase.from('pos_sync_events').select('id, integration_id, provider, event_type, object_id, status, attempts, last_error, received_at').eq('company_id', companyId)
       .in('status', ['needs_review', 'failed', 'dead', 'received']).order('id', { ascending: false }).limit(50),
@@ -34,7 +37,17 @@ export default async function PosIntegrations({ searchParams }: { searchParams: 
     selectAll((a, b) => supabase.from('catalog_items').select('id, code, name').eq('company_id', companyId).eq('status', 'active').order('name').order('id').range(a, b)).then(complete),
     access.bank ? supabase.from('bank_lines').select('id, txn_date, amount_cents, description').eq('company_id', companyId).eq('status', 'unmatched').gt('amount_cents', 0).order('txn_date', { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
   ]) : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }]
-  const integrations = (ints ?? []) as { id: string; provider: string; environment: string; display_name: string; external_account_id: string | null; status: string; last_sync_at: string | null; error_code: string | null }[]
+  const integrations = (ints ?? []) as { id: string; provider: string; environment: string; display_name: string; external_account_id: string | null; status: string; last_sync_at: string | null; error_code: string | null; settings: { locations?: { id: string; name: string }[] } | null }[]
+  // Square: its locations and catalog, read live (nothing is written to Square), to map from lists
+  const live = integrations.filter((i) => i.provider === 'square' && i.status === 'active' && cfg.square.configured === true && cfg.core)
+  const sync = live.length ? new PosSync(supabase, cfg) : null
+  const directory = new Map(await Promise.all(live.map(async (i) => [i.id, await sync!.squareDirectory(i.id)] as const)))
+  const [{ data: imaps }, { data: codes }] = live.length ? await Promise.all([
+    supabase.from('pos_item_maps').select('integration_id, external_ref, item_id').eq('company_id', companyId),
+    supabase.from('catalog_barcodes').select('item_id, code').eq('company_id', companyId).limit(5000),
+  ]) : [{ data: [] }, { data: [] }]
+  const itemMaps = (imaps ?? []) as { integration_id: string; external_ref: string; item_id: string }[]
+  const catalog = (items ?? []) as CatalogRef[]
   const lm = (maps ?? []) as { integration_id: string; external_location_id: string; branch_id: string }[]
   const ev = (events ?? []) as { id: number; integration_id: string | null; provider: string; event_type: string | null; object_id: string | null; status: string; attempts: number; last_error: string | null; received_at: string }[]
   const rn = (runs ?? []) as { id: string; trigger: string; status: string; received: number; created: number; updated: number; duplicates: number; stale: number; needs_review: number; failed: number; file_name: string | null; started_at: string }[]
@@ -59,19 +72,38 @@ export default async function PosIntegrations({ searchParams }: { searchParams: 
                 <span className="flex items-center gap-2"><StateChip tone={posTone(i.status)}>{posStatus(i.status, locale)}</StateChip>{i.last_sync_at && <span className="text-xs text-muted">{f.date(i.last_sync_at.slice(0, 10))}</span>}</span></div>
               <div className="flex flex-wrap gap-2 text-xs">{lm.filter((m) => m.integration_id === i.id).map((m) => <span key={m.external_location_id} className="rounded-full border border-line px-2 py-0.5">{m.external_location_id} → {branches.find((b) => b.id === m.branch_id)?.name}</span>)}</div>
               {i.status !== 'disconnected' && (<>
-                <form action={mapLocation} className="flex flex-wrap gap-2"><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
-                  <input name="external_location" placeholder={tr('Ubicación externa (ID)', 'External location (ID)')} required className="field h-11 min-w-0 flex-1" />
+                {(() => {   // Square: choose the location from Square's list (live, or the one saved when connecting)
+                  const dir = directory.get(i.id)
+                  const locs = dir && !('error' in dir) ? dir.locations : i.provider === 'square' ? i.settings?.locations ?? [] : []
+                  return <>{dir && 'error' in dir && <p className="text-xs text-amber-200" data-testid="square-directory-error">{posMessage(dir.error, locale)}</p>}
+                <form action={mapLocation} className="flex flex-wrap gap-2" data-testid={i.provider === 'square' ? 'square-map-location' : undefined}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
+                  {locs.length ? <select name="external_location" required className="field h-11 min-w-0 flex-1" aria-label={tr('Ubicación de Square', 'Square location')}>
+                    {locs.map((l) => <option key={l.id} value={l.id}>{l.name} ({l.id}){lm.some((m) => m.integration_id === i.id && m.external_location_id === l.id) ? ` ✓` : ''}</option>)}</select>
+                    : <input name="external_location" placeholder={tr('Ubicación externa (ID)', 'External location (ID)')} required className="field h-11 min-w-0 flex-1" />}
                   <select name="branch_id" className="field h-11">{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select><button className="btn-secondary btn-sm min-h-11">{tr('Asignar sucursal', 'Map branch')}</button></form>
-                <form action={mapItem} className="flex flex-wrap gap-2"><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
+                  {dir && !('error' in dir) ? <SquareProducts integration={i.id} variations={dir.variations} maps={itemMaps.filter((m) => m.integration_id === i.id)} catalog={catalog}
+                    barcodes={(codes ?? []) as BarcodeRef[]} back={back} tr={tr} />
+                  : <form action={mapItem} className="flex flex-wrap gap-2"><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
                   <input name="external_ref" placeholder={tr('Producto externo (ID)', 'External product (ID)')} required className="field h-11 min-w-0 flex-1" />
-                  <select name="target" className="field h-11 min-w-0 flex-1">{((items ?? []) as { id: string; code: string; name: string }[]).map((x) => <option key={x.id} value={`${x.id}|`}>{x.name} ({x.code})</option>)}</select>
-                  <button className="btn-secondary btn-sm min-h-11">{tr('Asignar producto', 'Map product')}</button></form>
+                  <select name="target" className="field h-11 min-w-0 flex-1">{catalog.map((x) => <option key={x.id} value={`${x.id}|`}>{x.name} ({x.code})</option>)}</select>
+                  <button className="btn-secondary btn-sm min-h-11">{tr('Asignar producto', 'Map product')}</button></form>}</>
+                })()}
+                {i.provider === 'square' && i.status !== 'login_required' && cfg.square.configured && <form action={syncSquareNow}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
+                  <button className="btn-secondary btn-sm min-h-11" data-testid="square-sync-now">{tr('Sincronizar ventas y liquidaciones ahora', 'Sync sales and payouts now')}</button></form>}
+                {i.provider === 'square' && i.status === 'login_required' && cfg.square.configured && <p className="text-xs text-amber-200" data-testid="square-reconnect">{posMessage('login_required', locale)}{' '}
+                  <a href="/api/pos/oauth/square/start" className="underline">{tr('Reconectar Square', 'Reconnect Square')}</a></p>}
                 {i.provider === 'bridge' && <BridgeToken integration={i.id} locale={locale} />}
-                <form action={disconnectIntegration}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} /><button className="text-xs text-red-200 underline">{tr('Desconectar (el historial se conserva)', 'Disconnect (history is kept)')}</button></form>
+                <form action={disconnectIntegration}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} /><button className="text-xs text-red-200 underline" data-testid="pos-disconnect">{i.provider === 'square'
+                  ? tr('Desconectar y revocar el acceso en Square (el historial se conserva)', 'Disconnect and revoke access at Square (history is kept)') : tr('Desconectar (el historial se conserva)', 'Disconnect (history is kept)')}</button></form>
+                {i.provider === 'square' && sp.error === 'pos_revoke_failed' && sp.revoke === i.id && <form action={disconnectIntegration} className="rounded-lg border border-red-400/40 p-2 text-xs">
+                  <input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} /><input type="hidden" name="force" value="1" />
+                  <p className="text-red-200">{tr('Square no confirmó la revocación. Si desconectas sin revocar, BusinessAI borra sus credenciales, pero el acceso sigue concedido en Square hasta que lo revoques en tu panel de Square (Aplicaciones conectadas).',
+                    'Square did not confirm the revocation. If you disconnect without revoking, BusinessAI deletes its credentials, but access stays granted at Square until you revoke it in your Square dashboard (Connected apps).')}</p>
+                  <button className="mt-1 text-red-200 underline" data-testid="pos-disconnect-force">{tr('Desconectar sin revocar', 'Disconnect without revoking')}</button></form>}
               </>)}
             </div>))}
           <div className="flex flex-wrap gap-2 border-t border-line pt-3">
-            {cfg.square.configured ? <Link href="/api/pos/oauth/square/start" className="btn-primary min-h-11" prefetch={false}>{tr('Conectar Square', 'Connect Square')}</Link>
+            {cfg.square.configured ? <a href="/api/pos/oauth/square/start" className="btn-primary min-h-11">{tr('Conectar Square', 'Connect Square')}</a>
               : <span className="text-xs text-muted">Square: {posMessage('not_configured', locale)}</span>}
             {cfg.bridge ? <form action={createBridgeIntegration} className="flex gap-2"><input type="hidden" name="back" value={back} /><input name="name" placeholder={tr('Nombre del puente', 'Bridge name')} className="field h-11" /><button className="btn-secondary min-h-11">{tr('Crear puente local', 'Create local bridge')}</button></form>
               : <span className="text-xs text-muted">{tr('Puente local', 'Local bridge')}: {posMessage('not_configured', locale)}</span>}
@@ -134,4 +166,26 @@ export default async function PosIntegrations({ searchParams }: { searchParams: 
       </section>
     </div>
   )
+}
+
+/** Square products from its catalog: each one is mapped to a BusinessAI product chosen from a list (same SKU / barcode suggested) */
+function SquareProducts({ integration, variations, maps, catalog, barcodes, back, tr }: { integration: string; variations: SquareVariation[]; maps: { external_ref: string; item_id: string }[]
+  catalog: CatalogRef[]; barcodes: BarcodeRef[]; back: string; tr: (es: string, en: string) => string }) {
+  const rows = variationRows(variations, maps, catalog, barcodes)
+  const shown = rows.slice(0, 60)
+  if (!rows.length) return <p className="text-xs text-muted">{tr('El catálogo de Square no tiene productos.', 'The Square catalog has no products.')}</p>
+  return (
+    <details className="rounded-lg border border-line p-2" data-testid="square-products" open={rows.some((r) => !r.mappedTo)}>
+      <summary className="cursor-pointer text-xs text-accent">{tr('Productos de Square', 'Square products')} ({rows.filter((r) => r.mappedTo).length}/{rows.length} {tr('asignados', 'mapped')})</summary>
+      <ul className="mt-2 space-y-2">{shown.map((v) => (
+        <li key={v.id}><form action={mapItem} className="flex flex-wrap items-center gap-2 text-xs" data-testid="square-product-row" data-variation={v.id}>
+          <input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={integration} /><input type="hidden" name="external_ref" value={v.id} />
+          <span className="min-w-0 flex-1"><strong>{v.label}</strong>{v.sku ? ` · SKU ${v.sku}` : ''}{v.upc ? ` · UPC ${v.upc}` : ''}{v.mappedTo ? ` → ${catalog.find((c) => c.id === v.mappedTo)?.name ?? '—'}` : ''}
+            {v.suggestion && <span className="ml-1 text-emerald-300">({tr('sugerido por código', 'suggested by code')})</span>}</span>
+          <select name="target" defaultValue={v.mappedTo ? `${v.mappedTo}|` : v.suggestion ? `${v.suggestion}|` : ''} className="field h-11 min-w-0 flex-1" aria-label={tr('Producto de BusinessAI', 'BusinessAI product')}>
+            <option value="">{v.mappedTo ? tr('Quitar asignación', 'Remove mapping') : tr('Elegir producto…', 'Choose a product…')}</option>
+            {catalog.map((x) => <option key={x.id} value={`${x.id}|`}>{x.name} ({x.code})</option>)}</select>
+          <button className="btn-secondary btn-sm min-h-11">{tr('Asignar', 'Map')}</button></form></li>))}</ul>
+      {rows.length > shown.length && <p className="mt-2 text-xs text-muted">{tr(`Se muestran ${shown.length} de ${rows.length} (primero los no asignados).`, `Showing ${shown.length} of ${rows.length} (unmapped first).`)}</p>}
+    </details>)
 }

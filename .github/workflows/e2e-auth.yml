@@ -22,7 +22,10 @@ jobs:
       matrix:
         suite: [finance, finance-flows, studio, studio-branches, studio-finance, studio-advanced, catalog, assistant, assistant-s4, assistant-reads,
                 banking, inventory, pos, workforce, employee-link, payroll, crm, sweep, public,
-                assistant-writes, document-email, voice-conversation, scheduler, activity-notices, assistant-operations, scheduler-controls, inventory-ledger, clients-csv, platform-integration, mfa, spend-guard]
+                assistant-writes, document-email, voice-conversation, scheduler, activity-notices, assistant-operations, scheduler-controls, inventory-ledger, clients-csv, platform-integration, mfa, spend-guard,
+                square]
+        # square: Square integration against the LOCAL Square test double (e2e/local-stack/square-double.mjs on 127.0.0.1);
+        # its app id, secret, webhook key and server / token keys are random per run. No Square account, Sandbox or LIVE key.
     defaults:
       run:
         working-directory: businessai-fase1

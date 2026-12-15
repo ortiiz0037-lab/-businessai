@@ -103,7 +103,7 @@ describe('Square adapter', () => {
   it('a return order becomes a refund of the original sale', () => {
     const r = normalizeSquareReturn({ id: 'RET-1', state: 'COMPLETED', version: 2, returns: [{ source_order_id: 'ORD-1', return_line_items: [{ source_line_item_uid: 'L1', quantity: '1' }] }],
       tenders: [{ type: 'CARD' }], refunds: [{ reason: 'Dañado' }] })
-    expect(r).toEqual({ sourceOrderId: 'ORD-1', version: '2', refund: { external_id: 'RET-1', method: 'card', reason: 'Dañado', occurred_at: null, restock: true, lines: [{ external_line_id: 'L1', qty: '1' }] } })
+    expect(r).toEqual({ sourceOrderId: 'ORD-1', version: '2', amountCents: null, refund: { external_id: 'RET-1', method: 'card', reason: 'Dañado', occurred_at: null, restock: true, lines: [{ external_line_id: 'L1', qty: '1' }] } })
   })
   it('payouts: gross − fees = net, the payment ids link the settlement', () => {
     const st = squarePayoutToSettlement({ id: 'PO-1', status: 'PAID', arrival_date: '2026-11-17', amount_money: { amount: 2165 } },
@@ -341,11 +341,12 @@ describe('Square: token renewal and polling (fake API + fake database, 0045)', (
     expect(decryptPosToken(JSON.parse(String(upd.args.payload)).token_ciphertext, keys)).toContain('"refresh_token":"refresh-2"')
     expect(JSON.parse(String(d.calls.find((c) => c.fn === 'pos_ingest_batch')!.args.payload)).sales[0].external_id).toBe('ORD-1')
   })
-  it('a refresh that fails leaves the event for the recovery job (nothing ingested)', async () => {
+  it('a refresh that Square rejects: no sale ingested, the integration is marked login_required (reconnect), the event stays for later', async () => {
     const d = db('old-token')
     const bad: typeof fetch = async (u) => (String(u).endsWith('/oauth2/token') ? new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 401 }) : new Response(JSON.stringify({ errors: [{ code: 'UNAUTHORIZED' }] }), { status: 401 }))
     await handlePosWebhook({ provider: 'square', rawBody: body, headers, url: SQ_URL, cfg: readPosConfig(env), supabase: d as never, fetcher: bad })
-    expect(d.calls.some((c) => c.fn === 'pos_ingest_batch')).toBe(false)
+    const batches = d.calls.filter((c) => c.fn === 'pos_ingest_batch').map((c) => JSON.parse(String(c.args.payload)))
+    expect(batches).toEqual([{ trigger: 'scheduled', status: 'failed', error_code: 'login_required', sales: [] }])
   })
   it('the recovery job polls every active Square integration page by page and advances the cursor', async () => {
     const d = db('tok'), sq = square('tok')
