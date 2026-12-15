@@ -110,6 +110,10 @@ const MSG: Record<string, L> = {
   pos_oauth_scopes_excess: { es: 'El proveedor concedió permisos de escritura que BusinessAI no usa; no se guardó nada.', en: 'The provider granted write permissions BusinessAI does not use; nothing was stored.' },
   pos_revoke_failed: { es: 'No se pudo revocar el acceso en Square. La conexión sigue activa; reinténtalo o desconecta sin revocar y revoca el acceso desde tu panel de Square.', en: 'Access could not be revoked at Square. The connection is still active; retry, or disconnect without revoking and revoke access from your Square dashboard.' },
   login_required: { es: 'Square rechazó la renovación del acceso: vuelve a conectar Square.', en: 'Square rejected the access renewal: connect Square again.' },
+  // why a Square integration needs to be connected again (error_code set by pos_integration_reconnect_required, proposal 0055)
+  refresh_missing: { es: 'La conexión no tiene un token de renovación: vuelve a conectar Square.', en: 'The connection has no refresh token: connect Square again.' },
+  refresh_rejected: { es: 'Square rechazó la renovación del acceso (autorización caducada o revocada): vuelve a conectar Square.', en: 'Square rejected the access renewal (authorization expired or revoked): connect Square again.' },
+  access_revoked: { es: 'Square revocó el acceso de BusinessAI: vuelve a conectar Square.', en: 'Square revoked BusinessAI\'s access: connect Square again.' },
   provider_unreachable: { es: 'No se pudo consultar al proveedor. Inténtalo de nuevo.', en: 'The provider could not be reached. Try again.' },
 }
 export const posMessage = (k: string | null | undefined, locale: Locale) => (k ? MSG[k]?.[locale] ?? MSG.save[locale] : null)

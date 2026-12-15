@@ -22,7 +22,9 @@ const appOrigin = (request: Request) => resolveAppOrigin(process.env, request.he
  *      scopes the integration needs and no write scope — otherwise nothing is stored and the token is discarded.
  *      It is NOT revoked here: Square revokes every token of the app for that merchant, which would also cut a
  *      connection that already works (the same merchant connected before, or held by another company);
- *   4. the tokens are encrypted (AES-256-GCM) and stored through the server-signed pos_integration_connect.
+ *   4. the tokens are encrypted (AES-256-GCM) and stored through the server-signed pos_integration_connect; when the
+ *      same merchant was waiting to be reconnected ('login_required'), that integration becomes 'active' again with
+ *      the new tokens (same id: history, mappings and cursor are kept) and the page says "Square reconnected".
  * Locations are listed for mapping; no token is logged or returned to the browser.
  */
 export async function GET(request: Request) {
@@ -59,11 +61,14 @@ export async function GET(request: Request) {
   const payload = JSON.stringify({ provider: 'square', environment: sq.environment, external_account_id: tok.merchantId, display_name: 'Square',
     token_ciphertext: enc.ciphertext, key_version: enc.keyVersion, expires_at: expiresAt,
     settings: { locations: locations.map((l) => ({ id: l.id, name: l.name })), scopes: status?.scopes ?? [] } })
+  // the same merchant waiting to be reconnected (login_required): connecting again reactivates that integration
+  const { data: prev } = await supabase.from('pos_integrations').select('status').eq('company_id', st.companyId).eq('provider', 'square')
+    .eq('external_account_id', tok.merchantId).neq('status', 'disconnected').maybeSingle()
   const s = new PosSigner(cfg.core.serverKeys[0]).connect(user.id, st.companyId, payload)
   const { error } = await supabase.rpc('pos_integration_connect', { target: st.companyId, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
   if (error) {
     return fail(/TAKEN/.test(error.message) ? 'pos_integration_taken' : /FORBIDDEN/.test(error.message) ? 'forbidden' : 'save')
   }
-  back.searchParams.set('done', 'square')
+  back.searchParams.set('done', prev?.status === 'login_required' ? 'square_reconnected' : 'square')
   return NextResponse.redirect(back)
 }

@@ -11,7 +11,8 @@
  * Square specifics: an order that is not a sale (still OPEN, or gone) is recorded as 'ignored' so it is never
  * retried forever; a sale's refunds are sent AFTER the sale (a second record), so a refund that cannot be applied
  * reaches the review queue instead of being dropped; payouts are recorded as settlements; a refresh token that
- * Square rejects marks the integration 'login_required' (reconnect) instead of failing silently.
+ * Square rejects marks the integration 'login_required' (reconnect) instead of failing silently — only for an answer
+ * that means the authorization is gone (400/401/403), never for a network error, a timeout, 429 or 5xx (retried later).
  * Webhooks are never trusted to arrive exactly once: the database is idempotent, and the recovery
  * job plus a periodic search (Square) cover missed deliveries. Nothing from a body is logged.
  */
@@ -57,6 +58,13 @@ export function refundsLast(sale: NormalizedSale, eventId?: string | null): Rec[
 export const notASale = (externalId: string, eventId: string): Rec =>
   ({ external_id: externalId.slice(0, 200), version: '0', state: 'open', occurred_at: '', location_id: '', lines: [], payments: [], event_id: eventId })
 const DAY = 24 * 3600 * 1000
+/** why Square needs to be connected again (proposal 0055: pos_integration_reconnect_required) */
+export type ReconnectReason = 'refresh_missing' | 'refresh_rejected' | 'access_revoked'
+/** Square's OAuth refused the refresh token (invalid_grant / unauthorized / forbidden): the grant is gone. Anything
+ *  else — no answer (0), a timeout (408), rate limiting (429), a server error (5xx) — is temporary. */
+export const squareAuthRejected = (status: number) => status === 400 || status === 401 || status === 403
+/** the outcome of one Square token renewal: the new access token, or why it failed (auth → reconnect, with its reason) */
+type Renewal = { token: string } | { failure: 'transient' } | { failure: 'auth'; reason: ReconnectReason }
 
 export class PosSync {
   private readonly signer: PosSigner
@@ -82,30 +90,68 @@ export class PosSync {
   }
   private token(ctx: Ctx): string | null { return this.tokens(ctx)?.access ?? null }
 
-  /** why the last renewal failed: 'auth' (Square rejected the refresh token, or there is none) or 'transient' (try again later) */
-  private renewFailure: 'auth' | 'transient' | null = null
-  /** Square: renew the access token with the refresh token and store it (signed, 0045); returns the new token */
-  async renewSquare(integration: string, ctx: Ctx): Promise<string | null> {
-    this.renewFailure = null
-    const t = this.tokens(ctx)
-    if (this.cfg.square.configured !== true || !this.cfg.core) { this.renewFailure = 'transient'; return null }
-    if (!t?.refresh) { this.renewFailure = 'auth'; return null }
-    let fresh
-    try { fresh = await squareRefreshToken(this.cfg.square.oauthURL, this.cfg.square.appId, this.cfg.square.secret, t.refresh, this.fetcher) }
-    catch (e) { this.renewFailure = e instanceof SquareError && e.status >= 400 && e.status < 500 ? 'auth' : 'transient'; return null }
-    const enc = encryptPosToken(JSON.stringify({ access_token: fresh.accessToken, refresh_token: fresh.refreshToken, expires_at: fresh.expiresAt }), this.cfg.core.tokenKeys)
-    const payload = JSON.stringify({ token_ciphertext: enc.ciphertext, key_version: enc.keyVersion, expires_at: fresh.expiresAt })
-    const s = this.signer.token(integration, payload)
-    const { error } = await this.supabase.rpc('pos_integration_token_update', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
-    if (error) { this.renewFailure = 'transient'; return null }
-    ctx.token_ciphertext = enc.ciphertext
-    if (ctx.status === 'error' || ctx.status === 'login_required') ctx.status = 'active'
-    return fresh.accessToken
+  /**
+   * Renewals and reconnect marks in flight, per integration. Parallel Square calls of one integration (the mapping
+   * screen reads locations and catalog at the same time) share ONE renewal — one refresh at Square, one stored
+   * token, one outcome with its own reason, never overwritten by the other call — and ONE reconnect mark, so no
+   * duplicate failed sync run is recorded. A renewal is forgotten once it settles (a later one may try again).
+   */
+  private readonly renewals = new Map<string, Promise<Renewal>>()
+  private readonly marks = new Map<string, Promise<void>>()
+
+  /** Square: renew the access token with the refresh token and store it (signed, 0045); shared by concurrent callers */
+  renewSquare(integration: string, ctx: Ctx): Promise<Renewal> {
+    const running = this.renewals.get(integration)
+    if (running) return running
+    const p = this.renewOnce(integration, ctx).finally(() => this.renewals.delete(integration))
+    this.renewals.set(integration, p)
+    return p
   }
-  /** the merchant must connect again (refresh token rejected / revoked): the integration shows 'login_required' */
-  private async loginRequired(integration: string, ctx: Ctx) {
+  private async renewOnce(integration: string, ctx: Ctx): Promise<Renewal> {
+    try {
+      const t = this.tokens(ctx)
+      if (this.cfg.square.configured !== true || !this.cfg.core) return { failure: 'transient' }
+      if (!t?.refresh) return { failure: 'auth', reason: 'refresh_missing' }
+      let fresh
+      try { fresh = await squareRefreshToken(this.cfg.square.oauthURL, this.cfg.square.appId, this.cfg.square.secret, t.refresh, this.fetcher) }
+      catch (e) {
+        // only Square's own refusal of the refresh token means "connect again"; no answer, a timeout, 429 or 5xx is retried later
+        return e instanceof SquareError && squareAuthRejected(e.status) ? { failure: 'auth', reason: 'refresh_rejected' } : { failure: 'transient' }
+      }
+      const enc = encryptPosToken(JSON.stringify({ access_token: fresh.accessToken, refresh_token: fresh.refreshToken, expires_at: fresh.expiresAt }), this.cfg.core.tokenKeys)
+      const payload = JSON.stringify({ token_ciphertext: enc.ciphertext, key_version: enc.keyVersion, expires_at: fresh.expiresAt })
+      const s = this.signer.token(integration, payload)
+      const { error } = await this.supabase.rpc('pos_integration_token_update', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
+      if (error) return { failure: 'transient' }
+      ctx.token_ciphertext = enc.ciphertext
+      if (ctx.status === 'error' || ctx.status === 'login_required') ctx.status = 'active'
+      return { token: fresh.accessToken }
+    } catch { return { failure: 'transient' } }
+  }
+  /**
+   * The merchant must connect again (refresh token missing, rejected or revoked): the integration shows
+   * 'login_required' with its reason, through the signed pos_integration_reconnect_required (proposal 0055).
+   * Where that function does not exist yet (0055 not applied) or the call fails, the previous mechanism: an empty
+   * failed sync run with error_code 'login_required' (pos_ingest_batch, 0044), which sets the same status.
+   * Concurrent callers share one mark (the first reason wins, as in the database); a mark that could not be recorded
+   * at all is forgotten so a later call tries again.
+   */
+  private loginRequired(integration: string, ctx: Ctx, reason: ReconnectReason): Promise<void> {
     ctx.status = 'login_required'
-    try { await this.ingest(integration, [], 'scheduled', 'login_required') } catch { /* the next call tries again */ }
+    const running = this.marks.get(integration)
+    if (running) return running
+    const p = this.markOnce(integration, reason).then((ok) => { if (!ok) this.marks.delete(integration) })
+    this.marks.set(integration, p)
+    return p
+  }
+  private async markOnce(integration: string, reason: ReconnectReason): Promise<boolean> {
+    try {
+      const payload = JSON.stringify({ reason })
+      const s = this.signer.reconnect(integration, payload)
+      const { error } = await this.supabase.rpc('pos_integration_reconnect_required', { integration, payload, key: s.key, ts: s.ts, nonce: s.nonce, mac: s.mac })
+      if (!error) return true   // otherwise (function absent: 0055 not applied, or the call failed) the previous mechanism
+    } catch { /* fall back below */ }
+    try { await this.ingest(integration, [], 'scheduled', 'login_required'); return true } catch { return false }
   }
 
   /**
@@ -121,23 +167,30 @@ export class PosSync {
     let token = t.access
     const left = t.expiresAt ? Date.parse(t.expiresAt) - Date.now() : Infinity
     if (integration && left < DAY) {
-      const renewed = await this.renewSquare(integration, ctx)
-      if (renewed) token = renewed
+      const r = await this.renewSquare(integration, ctx)
+      if ('token' in r) token = r.token
       else if (left <= 0) {
-        if (this.renewFailure === 'auth') await this.loginRequired(integration, ctx)
-        throw new SquareError(this.renewFailure === 'auth' ? 'login_required' : 'renew_failed', 401)
+        if (r.failure === 'auth') { await this.loginRequired(integration, ctx, r.reason); throw new SquareError('login_required', 401) }
+        throw new SquareError('renew_failed', 401)
       }
     }
     try { return await call(new SquareClient(this.cfg.square.baseURL, token, this.fetcher)) }
     catch (e) {
       if (!(e instanceof SquareError) || e.status !== 401 || !integration) throw e
-      const renewed = await this.renewSquare(integration, ctx)
+      // another call of this integration already renewed the token meanwhile: use it instead of renewing again
+      const current = this.tokens(ctx)?.access
+      let renewed: string | null = current && current !== token ? current : null
       if (!renewed) {
-        if (this.renewFailure === 'auth') { await this.loginRequired(integration, ctx); throw new SquareError('login_required', 401) }
-        throw e
+        const r = await this.renewSquare(integration, ctx)
+        if ('failure' in r) {
+          if (r.failure === 'auth') { await this.loginRequired(integration, ctx, r.reason); throw new SquareError('login_required', 401) }
+          throw e
+        }
+        renewed = r.token
       }
       try { return await call(new SquareClient(this.cfg.square.baseURL, renewed, this.fetcher)) }
-      catch (e2) { if (e2 instanceof SquareError && e2.status === 401) { await this.loginRequired(integration, ctx); throw new SquareError('login_required', 401) } throw e2 }
+      // a token Square has just issued and still refuses: the grant itself was revoked
+      catch (e2) { if (e2 instanceof SquareError && e2.status === 401) { await this.loginRequired(integration, ctx, 'access_revoked'); throw new SquareError('login_required', 401) } throw e2 }
     }
   }
 

@@ -7,7 +7,7 @@
  *
  * The real code paths: OAuth start / callback routes (permission, signed state bound to user + company, granted
  * scopes), the signed webhook route, the recovery job route, the server actions and the integrations page,
- * PostgREST + RLS + the 0044 / 0045 functions (no migration added).
+ * PostgREST + RLS + the 0044 / 0045 functions; with E2E_PROPOSAL_0055=1 also the local proposal 0055 (reconnect state).
  *
  *   npm run build && PSQL=… bash e2e/local-stack/db.sh
  *   PGRST_BIN=/path/to/postgrest PG_SOCKET=/sock PG_PORT=5432 node e2e/square.auth.e2e.mjs
@@ -300,6 +300,24 @@ try {
     check(/conciliada con el banco/i.test(body) && po1?.bank_line_id && po1.ledger_entry_id, 'reconciliation: the settlement is matched to the bank line and posted (bank net + fees = POS funds gross)', JSON.stringify(po1))
   }
 
+  // ================================================================ 5 · reconnect state (D-SQ2): temporary failures never ask to reconnect
+  // E2E_PROPOSAL_0055=1: the local proposal supabase/proposals/0055_pos_reconnect_state.sql is applied to this
+  // throw-away database (signed pos_integration_reconnect_required); without it the server uses the previous mechanism.
+  const P0055 = process.env.E2E_PROPOSAL_0055 === '1'
+  {
+    await dbl('expire_access'); await dbl('fail', { prefix: '/oauth2/token', status: 503, times: 1 })
+    const w = await orderHook(await putOrder(ORDER('ORD-11', [L('L1', 'V-GAL', 'Galletas', 1, 300)])))
+    let e = await event(w.event_id)
+    check((await integ()).status === 'active' && e.status !== 'applied' && !(await sale('ORD-11')), 'temporary failure (Square 503 while renewing): the integration is NOT marked to reconnect; the event waits', `${(await integ()).status} ${e?.status}`)
+    await dbl('fail', { prefix: '/oauth2/token', status: 429, times: 1 }); await backdate(e.id); await recover()
+    check((await integ()).status === 'active' && (await integ()).error_code === null, 'rate limited (429) while renewing: still not marked to reconnect')
+    await backdate(e.id); await recover()
+    e = await event(w.event_id)
+    // the same recovery run may already have brought the sale by polling (renewed token): then the event closes as a duplicate
+    check(['applied', 'duplicate'].includes(e.status) && (await sale('ORD-11'))?.total_cents === 300 && await count('pos_sales', `company_id=eq.${CO}&external_id=eq.ORD-11`) === 1
+      && (await integ()).status === 'active', 'once Square answers, the renewal succeeds and the waiting sale is recorded exactly once', e?.status)
+  }
+
   // ================================================================ 5 · refresh rejected → login_required → reconnect
   {
     await dbl('expire_access'); await dbl('reject_refresh')
@@ -307,14 +325,24 @@ try {
     const it = await integ()
     let e = await event(w.event_id)
     check(it.status === 'login_required' && e.status === 'received' && !(await sale('ORD-9')), 'refresh rejected: the integration asks to reconnect (login_required); the event waits', `${it.status} ${e.status}`)
+    const marks = await db(`pos_events?entity_id=eq.${it.id}&action=eq.reconnect_required&select=details`)
+    const fakeRuns = await db(`pos_sync_runs?integration_id=eq.${it.id}&error_code=eq.login_required&select=id`)
+    check(P0055 ? it.error_code === 'refresh_rejected' && marks.length === 1 && marks[0].details?.reason === 'refresh_rejected' && marks[0].details?.previous_status === 'active' && fakeRuns.length === 0
+      : it.error_code === 'login_required' && marks.length === 0 && fakeRuns.length >= 1,
+      P0055 ? 'with 0055: marked through the signed function — reason refresh_rejected, one history entry, no fake sync run' : 'without 0055: marked through the previous mechanism (a failed sync run login_required)', `${it.error_code} ${marks.length} ${fakeRuns.length}`)
     await open(a, '/pos/integrations')
-    check(await a.getByTestId('square-reconnect').isVisible() && !(await a.getByTestId('square-sync-now').count()), 'the screen says to reconnect Square and offers the link')
+    const box = a.getByTestId('square-reconnect')
+    check(await box.isVisible() && /Square necesita reconexión/.test(await box.innerText()) && /rechazó la renovación del acceso/.test(await a.getByTestId('square-reconnect-reason').innerText())
+      && (await a.getByTestId('square-reconnect-button').innerText()).trim() === 'Reconectar Square' && !(await a.getByTestId('square-sync-now').count()), 'the screen says Square needs to be reconnected, why, and offers «Reconectar Square»')
     const calls = (await dbl('state')).log.length
     await backdate(e.id); await recover()
     check((await event(w.event_id)).status === 'received' && (await dbl('state')).log.filter((c) => c.path.startsWith('/v2/')).length === (await dbl('state')).log.slice(0, calls).filter((c) => c.path.startsWith('/v2/')).length,
       'while reconnection is pending, the recovery job does not call Square for it')
-    await a.getByTestId('square-reconnect').getByRole('link').click(); await a.waitForURL(/done=|error=/, { timeout: 20000 }); await a.waitForLoadState('networkidle')
-    check(params(a).done === 'square' && (await integ()).status === 'active' && await count('pos_integrations', `company_id=eq.${CO}&provider=eq.square`) === 1, 'reconnect: the same integration is active again (no second one)')
+    await a.getByTestId('square-reconnect-button').click(); await a.waitForURL(/done=|error=/, { timeout: 20000 }); await a.waitForLoadState('networkidle')
+    const back = await integ()
+    check(params(a).done === 'square_reconnected' && /Square reconectado/.test(await a.locator('body').innerText()) && back.status === 'active' && back.error_code === null && back.id === it.id
+      && await count('pos_integrations', `company_id=eq.${CO}&provider=eq.square`) === 1, 'reconnect: «Square reconectado», the same integration is active again (no second one, reason cleared)', `${params(a).done} ${back.status}`)
+    check(!(await a.getByTestId('square-reconnect').count()) && await a.getByTestId('square-sync-now').isVisible(), 'after reconnecting the notice is gone and syncing is offered again')
     await backdate(e.id); await recover()
     e = await event(w.event_id)
     check(e.status === 'applied' && (await sale('ORD-9'))?.total_cents === 300, 'after reconnecting, the waiting event is applied')

@@ -18,7 +18,8 @@ export const dynamic = 'force-dynamic'
 const DONE: Record<string, [string, string]> = { imported: ['Archivo importado.', 'File imported.'], import_already: ['Ese archivo ya se había importado: no se duplicó nada.', 'That file was already imported: nothing was duplicated.'],
   mapped: ['Asignación guardada.', 'Mapping saved.'], retry: ['Se reintentará.', 'It will be retried.'], disconnected: ['Integración desconectada.', 'Integration disconnected.'],
   bridge: ['Puente creado. Genera su token.', 'Bridge created. Generate its token.'], disconnected_revoked: ['Square desconectado y acceso revocado en Square.', 'Square disconnected and access revoked at Square.'],
-  synced: ['Sincronizado con Square.', 'Synced with Square.'], reconciled: ['Liquidación conciliada con el banco.', 'Payout reconciled with the bank.'], square: ['Square conectado.', 'Square connected.'] }
+  synced: ['Sincronizado con Square.', 'Synced with Square.'], reconciled: ['Liquidación conciliada con el banco.', 'Payout reconciled with the bank.'], square: ['Square conectado.', 'Square connected.'],
+  square_reconnected: ['Square reconectado: la sincronización se reanuda.', 'Square reconnected: syncing resumes.'] }
 
 /** Connected systems, research matrix, CSV import, the review queue, settlements and the bridge. */
 export default async function PosIntegrations({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -90,8 +91,12 @@ export default async function PosIntegrations({ searchParams }: { searchParams: 
                 })()}
                 {i.provider === 'square' && i.status !== 'login_required' && cfg.square.configured && <form action={syncSquareNow}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} />
                   <button className="btn-secondary btn-sm min-h-11" data-testid="square-sync-now">{tr('Sincronizar ventas y liquidaciones ahora', 'Sync sales and payouts now')}</button></form>}
-                {i.provider === 'square' && i.status === 'login_required' && cfg.square.configured && <p className="text-xs text-amber-200" data-testid="square-reconnect">{posMessage('login_required', locale)}{' '}
-                  <a href="/api/pos/oauth/square/start" className="underline">{tr('Reconectar Square', 'Reconnect Square')}</a></p>}
+                {i.provider === 'square' && i.status === 'login_required' && <div role="alert" className="space-y-2 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3" data-testid="square-reconnect">
+                  <p className="font-semibold text-amber-200">{tr('Square necesita reconexión', 'Square needs to be reconnected')}</p>
+                  <p className="text-xs text-amber-100" data-testid="square-reconnect-reason">{posMessage(i.error_code && ['refresh_missing', 'refresh_rejected', 'access_revoked'].includes(i.error_code) ? i.error_code : 'login_required', locale)}{' '}
+                    {tr('Hasta entonces no se consulta Square: las ventas y liquidaciones pendientes se recuperan al reconectar.', 'Until then Square is not queried: pending sales and payouts are recovered after reconnecting.')}</p>
+                  {cfg.square.configured ? <a href="/api/pos/oauth/square/start" className="btn-primary btn-sm min-h-11" data-testid="square-reconnect-button">{tr('Reconectar Square', 'Reconnect Square')}</a>
+                    : <p className="text-xs text-muted">Square: {posMessage('not_configured', locale)}</p>}</div>}
                 {i.provider === 'bridge' && <BridgeToken integration={i.id} locale={locale} />}
                 <form action={disconnectIntegration}><input type="hidden" name="back" value={back} /><input type="hidden" name="integration_id" value={i.id} /><button className="text-xs text-red-200 underline" data-testid="pos-disconnect">{i.provider === 'square'
                   ? tr('Desconectar y revocar el acceso en Square (el historial se conserva)', 'Disconnect and revoke access at Square (history is kept)') : tr('Desconectar (el historial se conserva)', 'Disconnect (history is kept)')}</button></form>

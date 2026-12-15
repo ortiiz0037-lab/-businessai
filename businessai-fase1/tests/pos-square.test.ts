@@ -14,10 +14,10 @@ import { allocateRefundAmount, normalizeSquareOrder, normalizeSquareReturn, squa
   SquareClient } from '@/lib/pos/adapters/square'
 import { readPosConfig } from '@/lib/pos/config'
 import { decryptPosToken, encryptPosToken } from '@/lib/pos/crypto'
-import { handlePosWebhook, notASale, PosSync, recoverDue, refundsLast } from '@/lib/pos/sync'
+import { handlePosWebhook, notASale, PosSync, recoverDue, refundsLast, squareAuthRejected } from '@/lib/pos/sync'
 import { checkOAuthState, issueOAuthState } from '@/lib/pos/oauth-state'
 import { suggestCatalogMatch, variationRows } from '@/lib/pos/square-mapping'
-import { reviewReason } from '@/lib/pos/labels'
+import { posMessage, reviewReason } from '@/lib/pos/labels'
 import { shaHex } from '@/lib/intelligence/server-auth'
 import type { NormalizedLine } from '@/lib/pos/types'
 
@@ -82,19 +82,32 @@ describe('2 · amount refunds: exact allocation or review, never lost', () => {
 
 // ---------------------------------------------------------------- fakes
 type Call = { fn: string; args: Record<string, unknown> }
-function fakeDb(opts: { status?: string; token?: Record<string, unknown> | string; due?: unknown[]; active?: unknown[] } = {}) {
+function fakeDb(opts: { status?: string; token?: Record<string, unknown> | string; due?: unknown[]; active?: unknown[]; reconnect?: boolean } = {}) {
   const calls: Call[] = []
   let cipher = encryptPosToken(typeof opts.token === 'string' ? opts.token : JSON.stringify(opts.token ?? { access_token: 'tok', refresh_token: 'refresh-1' }), TOKENS).ciphertext
-  let status = opts.status ?? 'active'
+  let status = opts.status ?? 'active', errorCode: string | null = null
   let n = 0
-  return { calls, get status() { return status }, get cipher() { return cipher },
+  const marks: { reason: string; previous: string }[] = []
+  return { calls, marks, get status() { return status }, get errorCode() { return errorCode }, get cipher() { return cipher },
+    /** the merchant connects again through OAuth (pos_integration_connect, 0044): same integration, new tokens, active */
+    reconnect(token: Record<string, unknown>) { cipher = encryptPosToken(JSON.stringify(token), TOKENS).ciphertext; status = 'active'; errorCode = null },
     batches: () => calls.filter((c) => c.fn === 'pos_ingest_batch').map((c) => JSON.parse(String(c.args.payload))),
     rpc: async (fn: string, args: Record<string, unknown>) => {
       calls.push({ fn, args })
       if (fn === 'pos_webhook_record') return { data: { already: false, event_id: ++n, integration_id: 'int-1', status: 'received' }, error: null }
       if (fn === 'pos_integration_context') return { data: { company_id: 'co', provider: 'square', status, external_account_id: 'M1', token_ciphertext: cipher, settings: {}, cursor: null, locations: { 'LOC-SJ': 'b1' } }, error: null }
-      if (fn === 'pos_integration_token_update') { cipher = JSON.parse(String(args.payload)).token_ciphertext; status = 'active'; return { data: null, error: null } }
-      if (fn === 'pos_ingest_batch') { const p = JSON.parse(String(args.payload)); if (p.error_code === 'login_required') status = 'login_required'; return { data: { run: 'r', counts: {}, results: [] }, error: null } }
+      if (fn === 'pos_integration_token_update') { cipher = JSON.parse(String(args.payload)).token_ciphertext; status = 'active'; errorCode = null; return { data: null, error: null } }
+      // proposal 0055 (only when the fake database "has" it; otherwise PostgREST's answer for a missing function)
+      if (fn === 'pos_integration_reconnect_required') {
+        if (!opts.reconnect) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.pos_integration_reconnect_required' } }
+        const msg = ['pos_reconnect', 'v1', 'k1', String(args.integration), String(args.ts), String(args.nonce), shaHex(String(args.payload))].join('|')
+        if (createHmac('sha256', SERVER).update(msg).digest('hex') !== args.mac) return { data: null, error: { message: 'POS_SERVER_AUTH' } }
+        const reason = JSON.parse(String(args.payload)).reason
+        if (status === 'login_required') return { data: { status, changed: false, reason: errorCode }, error: null }
+        marks.push({ reason, previous: status }); status = 'login_required'; errorCode = reason
+        return { data: { status, changed: true, reason }, error: null }
+      }
+      if (fn === 'pos_ingest_batch') { const p = JSON.parse(String(args.payload)); if (p.error_code === 'login_required') { status = 'login_required'; errorCode = 'login_required' } return { data: { run: 'r', counts: {}, results: [] }, error: null } }
       if (fn === 'pos_sync_due') return { data: opts.due ?? [], error: null }
       if (fn === 'pos_integrations_active') return { data: args.provider === 'square' ? opts.active ?? [] : [], error: null }
       if (fn === 'pos_settlement_record') return { data: { settlement: 's1', payments_linked: 1 }, error: null }
@@ -312,5 +325,195 @@ describe('5 · OAuth: permissions, binding, renewal, revocation', () => {
     const sq = fakeSquare({}, (u) => (u.pathname === '/oauth2/token' ? new Response('{}', { status: 503 }) : null))
     await handlePosWebhook({ provider: 'square', ...orderEvent('ORD-1'), url: SQ_URL, cfg: cfg(), supabase: d as never, fetcher: sq.f })
     expect(d.status).toBe('active'); expect(d.batches()).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------- D-SQ2: the reconnect state (proposal 0055)
+describe('D-SQ2 · reconnect state: only a lost authorization asks to reconnect', () => {
+  const oauth = (status: number, body: unknown = { error: 'invalid_grant' }): Route => (u) => (u.pathname === '/oauth2/token' ? new Response(JSON.stringify(body), { status }) : null)
+  const deliver = (d: ReturnType<typeof fakeDb>, f: typeof fetch, ev = 'ev-1') => handlePosWebhook({ provider: 'square', ...orderEvent('ORD-1', ev), url: SQ_URL, cfg: cfg(), supabase: d as never, fetcher: f })
+  const reconnectCalls = (d: ReturnType<typeof fakeDb>) => d.calls.filter((c) => c.fn === 'pos_integration_reconnect_required')
+
+  it('which answers mean "the authorization is gone": 400 / 401 / 403 only', () => {
+    for (const st of [400, 401, 403]) expect(squareAuthRejected(st), String(st)).toBe(true)
+    for (const st of [0, 404, 408, 409, 429, 500, 502, 503, 504]) expect(squareAuthRejected(st), String(st)).toBe(false)
+  })
+
+  it('invalid refresh token (400 invalid_grant): signed reconnect mark with reason refresh_rejected — no fake sync run, Square not called again', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired-access', refresh_token: 'rejected-refresh' } })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } }, oauth(400))
+    await deliver(d, sq.f)
+    expect(d.status).toBe('login_required'); expect(d.errorCode).toBe('refresh_rejected')
+    expect(d.marks).toEqual([{ reason: 'refresh_rejected', previous: 'active' }])
+    const call = reconnectCalls(d)[0]
+    expect(call.args.integration).toBe('int-1'); expect(JSON.parse(String(call.args.payload))).toEqual({ reason: 'refresh_rejected' })
+    // no token ever leaves in the mark: the payload is exactly the reason, and no argument carries a token value
+    // (the token values contain letters outside 0-9a-f, so they cannot appear by chance in the hex signature / nonce)
+    expect(call.args.payload).toBe('{"reason":"refresh_rejected"}')
+    for (const v of Object.values(call.args).map(String)) for (const secret of ['expired-access', 'rejected-refresh']) expect(v).not.toContain(secret)
+    expect(d.batches()).toEqual([])
+    const before = sq.seen.length
+    await deliver(d, sq.f, 'ev-2')
+    expect(sq.seen.length).toBe(before); expect(reconnectCalls(d)).toHaveLength(1)
+  })
+
+  it('revoked refresh token (401 from Square OAuth): the same reconnect mark', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired', refresh_token: 'revoked' } })
+    await deliver(d, fakeSquare({}, oauth(401, { message: 'revoked' })).f)
+    expect(d.marks).toEqual([{ reason: 'refresh_rejected', previous: 'active' }]); expect(d.batches()).toEqual([])
+  })
+
+  it('a token about to expire whose refresh token is revoked (403): marked before the access token runs out', async () => {
+    const past = new Date(Date.now() - 1000).toISOString()
+    const d = fakeDb({ reconnect: true, token: { access_token: 'tok', refresh_token: 'revoked', expires_at: past } })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } }, oauth(403))
+    await deliver(d, sq.f)
+    expect(d.marks).toEqual([{ reason: 'refresh_rejected', previous: 'active' }])
+    expect(sq.seen).toEqual(['POST /oauth2/token'])   // the expired access token is not even tried
+  })
+
+  it('a connection with no refresh token that Square refuses: reason refresh_missing (Square is not asked to renew)', async () => {
+    const d = fakeDb({ reconnect: true, token: 'manual-token' })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } })
+    await deliver(d, sq.f)
+    expect(d.marks).toEqual([{ reason: 'refresh_missing', previous: 'active' }])
+    expect(sq.seen.some((x) => x.includes('/oauth2/token'))).toBe(false)
+  })
+
+  it('authorization error that requires reconnecting: the renewal works but Square still refuses the new token → access_revoked', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'old', refresh_token: 'refresh-1' } })
+    // the renewal answers a token Square does not accept (the merchant removed the app): every API call is 401
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } }, oauth(200, { access_token: 'renewed-but-revoked', refresh_token: 'refresh-2' }), 'never-valid')
+    await deliver(d, sq.f)
+    expect(sq.seen).toEqual(['GET /v2/orders/ORD-1', 'POST /oauth2/token', 'GET /v2/orders/ORD-1'])
+    expect(d.marks).toEqual([{ reason: 'access_revoked', previous: 'active' }]); expect(d.errorCode).toBe('access_revoked')
+    expect(d.batches()).toEqual([])
+  })
+
+  it('an integration already waiting to reconnect is not marked twice (idempotent) and its events wait', async () => {
+    const d = fakeDb({ reconnect: true, status: 'login_required' })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } })
+    await deliver(d, sq.f)
+    expect(sq.seen).toEqual([]); expect(reconnectCalls(d)).toEqual([]); expect(d.batches()).toEqual([])
+  })
+
+  it.each([
+    ['Square OAuth down (503)', oauth(503, {})],
+    ['Square OAuth server error (500)', oauth(500, {})],
+    ['rate limited (429)', oauth(429, {})],
+    ['request timeout (408)', oauth(408, {})],
+    ['no answer at all (network error / timeout)', ((u: URL) => { if (u.pathname === '/oauth2/token') throw new TypeError('fetch failed'); return null }) as Route],
+  ])('temporary network failure — %s — does NOT mark the integration to reconnect; the event is retried later', async (_label, route) => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired', refresh_token: 'refresh-1' } })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } }, route)
+    const r = await deliver(d, sq.f)
+    expect(r.status).toBe(200)
+    expect(d.status).toBe('active'); expect(d.errorCode).toBeNull()
+    expect(reconnectCalls(d)).toEqual([]); expect(d.batches()).toEqual([])
+  })
+
+  it('Square API outage with a valid token (500 on the order) does NOT mark the integration either', async () => {
+    const d = fakeDb({ reconnect: true })
+    const sq = fakeSquare({}, (u) => (u.pathname.startsWith('/v2/') ? new Response('{}', { status: 500 }) : null))
+    await deliver(d, sq.f)
+    expect(d.status).toBe('active'); expect(reconnectCalls(d)).toEqual([]); expect(d.batches()).toEqual([])
+  })
+
+  it('without 0055 in the database, the previous mechanism still marks it (empty failed sync run login_required)', async () => {
+    const d = fakeDb({ token: { access_token: 'expired', refresh_token: 'bad' } })
+    await deliver(d, fakeSquare({}, oauth(400)).f)
+    expect(reconnectCalls(d)).toHaveLength(1)   // tried first
+    expect(d.batches()).toEqual([{ trigger: 'scheduled', status: 'failed', error_code: 'login_required', sales: [] }])
+    expect(d.status).toBe('login_required')
+  })
+
+  it('successful reconnection: the same integration is active again, the waiting event is applied by the recovery job', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired', refresh_token: 'bad' } })
+    const sq = fakeSquare({ '/v2/orders/ORD-1': { order: order() } }, oauth(400))
+    await deliver(d, sq.f)
+    expect(d.status).toBe('login_required')
+    const waiting = { event_id: 1, integration_id: 'int-1', provider: 'square', object_id: 'ORD-1' }
+    expect(await recoverDue(fakeDbFrom(d, [waiting]) as never, cfg(), sq.f)).toMatchObject({ applied: 0, skipped: 1 })
+    d.reconnect({ access_token: 'tok', refresh_token: 'refresh-new', expires_at: new Date(Date.now() + 30 * 86400_000).toISOString() })   // OAuth again
+    expect(d.status).toBe('active'); expect(d.errorCode).toBeNull()
+    const r = await recoverDue(fakeDbFrom(d, [waiting]) as never, cfg(), sq.f)
+    expect(r).toMatchObject({ ok: true, due: 1, applied: 1, skipped: 0 })
+    expect(d.batches().at(-1)).toMatchObject({ trigger: 'recovery', status: 'succeeded', sales: [{ external_id: 'ORD-1', event_id: '1' }] })
+    expect(d.marks).toHaveLength(1)
+  })
+
+  it('the screen texts: each reason explains what happened and asks to connect Square again', () => {
+    for (const k of ['refresh_missing', 'refresh_rejected', 'access_revoked', 'login_required']) {
+      expect(posMessage(k, 'es'), k).toMatch(/vuelve a conectar Square/)
+      expect(posMessage(k, 'en'), k).toMatch(/connect Square again/)
+    }
+  })
+})
+
+/** the same fake database with the recovery job's list of due events */
+function fakeDbFrom(d: ReturnType<typeof fakeDb>, due: unknown[]) {
+  return { ...d, rpc: async (fn: string, args: Record<string, unknown>) => (fn === 'pos_sync_due' ? { data: due, error: null } : fn === 'pos_integrations_active' ? { data: [], error: null } : d.rpc(fn, args)) }
+}
+
+// ---------------------------------------------------------------- D-SQ2 · B1: concurrent Square calls of one integration
+describe('D-SQ2 · concurrent calls share one renewal and one reconnect mark', () => {
+  const directory = { '/v2/locations': { locations: [{ id: 'LOC-SJ', name: 'San Juan' }] }, '/v2/catalog/list': { objects: [] } }
+  const past = () => new Date(Date.now() - 1000).toISOString()
+  /** Square's OAuth answers after a short delay, so both parallel calls are in flight at the same time */
+  function sq(oauthStatus: number, oauthBody: unknown, token = 'tok') {
+    const seen: string[] = []
+    const f: typeof fetch = async (url, init) => {
+      const u = new URL(String(url)); seen.push(u.pathname)
+      if (u.pathname === '/oauth2/token') { await new Promise((r) => setTimeout(r, 20)); return new Response(JSON.stringify(oauthBody), { status: oauthStatus }) }
+      if (new Headers(init?.headers).get('authorization') !== `Bearer ${token}`) return new Response(JSON.stringify({ errors: [{ code: 'UNAUTHORIZED' }] }), { status: 401 })
+      const hit = (directory as Record<string, unknown>)[u.pathname]
+      return new Response(JSON.stringify(hit ?? {}), { status: hit ? 200 : 404 })
+    }
+    return { f, oauthCalls: () => seen.filter((x) => x === '/oauth2/token').length }
+  }
+  const marksOf = (d: ReturnType<typeof fakeDb>) => d.calls.filter((c) => c.fn === 'pos_integration_reconnect_required')
+
+  it('refresh rejected while locations and catalog are read in parallel: ONE renewal, ONE mark with the right reason (with 0055)', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired-access', refresh_token: 'rejected-refresh', expires_at: past() } })
+    const s = sq(400, { error: 'invalid_grant' })
+    expect(await new PosSync(d as never, cfg(), s.f).squareDirectory('int-1')).toEqual({ error: 'login_required' })
+    expect(s.oauthCalls()).toBe(1)
+    expect(marksOf(d)).toHaveLength(1); expect(d.marks).toEqual([{ reason: 'refresh_rejected', previous: 'active' }])
+  })
+  it('the same without 0055: ONE failed sync run login_required, not two', async () => {
+    const d = fakeDb({ token: { access_token: 'expired-access', refresh_token: 'rejected-refresh', expires_at: past() } })
+    const s = sq(401, { error: 'invalid_grant' })
+    expect(await new PosSync(d as never, cfg(), s.f).squareDirectory('int-1')).toEqual({ error: 'login_required' })
+    expect(s.oauthCalls()).toBe(1)
+    expect(d.batches()).toEqual([{ trigger: 'scheduled', status: 'failed', error_code: 'login_required', sales: [] }])
+  })
+  it('a temporary failure during the shared renewal marks nothing, for either call', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired-access', refresh_token: 'refresh-1', expires_at: past() } })
+    const s = sq(503, {})
+    expect(await new PosSync(d as never, cfg(), s.f).squareDirectory('int-1')).toEqual({ error: 'provider_unreachable' })
+    expect(s.oauthCalls()).toBe(1); expect(marksOf(d)).toEqual([]); expect(d.batches()).toEqual([]); expect(d.status).toBe('active')
+  })
+  it('a successful renewal is shared: one refresh at Square, one stored token, both reads succeed', async () => {
+    const later = new Date(Date.now() + 30 * 86400_000).toISOString()
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired-access', refresh_token: 'refresh-1', expires_at: past() } })
+    const s = sq(200, { access_token: 'tok', refresh_token: 'refresh-2', expires_at: later })
+    expect(await new PosSync(d as never, cfg(), s.f).squareDirectory('int-1')).toEqual({ locations: [{ id: 'LOC-SJ', name: 'San Juan' }], variations: [] })
+    expect(s.oauthCalls()).toBe(1)
+    expect(d.calls.filter((c) => c.fn === 'pos_integration_token_update')).toHaveLength(1)
+    expect(marksOf(d)).toEqual([])
+  })
+  it('both calls refused (401) with a token that is still current: one renewal for both, and the retries use the new token', async () => {
+    const later = new Date(Date.now() + 30 * 86400_000).toISOString()
+    const d = fakeDb({ reconnect: true, token: { access_token: 'old-access', refresh_token: 'refresh-1', expires_at: later } })
+    const s = sq(200, { access_token: 'tok', refresh_token: 'refresh-2', expires_at: later })
+    expect(await new PosSync(d as never, cfg(), s.f).squareDirectory('int-1')).toMatchObject({ locations: [{ id: 'LOC-SJ' }] })
+    expect(s.oauthCalls()).toBe(1); expect(d.calls.filter((c) => c.fn === 'pos_integration_token_update')).toHaveLength(1)
+  })
+  it('a later renewal of the same integration is not blocked by an earlier one (the shared renewal ends when it settles)', async () => {
+    const d = fakeDb({ reconnect: true, token: { access_token: 'expired-access', refresh_token: 'refresh-1', expires_at: past() } })
+    const s = sq(503, {})
+    const sync = new PosSync(d as never, cfg(), s.f)
+    await sync.squareDirectory('int-1'); await sync.squareDirectory('int-1')
+    expect(s.oauthCalls()).toBe(2)
   })
 })
